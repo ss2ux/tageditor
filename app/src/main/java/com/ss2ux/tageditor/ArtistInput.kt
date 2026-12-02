@@ -164,22 +164,22 @@ fun joinMultiArtist(parts: List<String>): String =
 fun normalizeMultiArtist(s: String): String = joinMultiArtist(splitMultiArtist(s))
 
 /**
- * 앨범 아티스트.
- * - 입력 중(띄어쓰기 전)에는 일반 글자로만 두고 칩으로 올리지 않음 → 한글 조합 중 ㅂ 칩 되는 문제 방지
- * - 띄어쓰기 한 번 = 그 사람 확정(칩) 후 다음 이름 입력
- * - value: 칩이 하나여도 "이름"만, 둘 이상이면 "A · B"
+ * 다중 이름 입력(장르 등). 예전 앨범 아티스트 전용 UI.
+ * - 입력 중(띄어쓰기 전)에는 칩으로 올리지 않음
+ * - 띄어쓰기 한 번 = 한 항목 확정(칩) 후 다음 입력
+ * - value: 하나면 "이름", 둘 이상이면 "A · B"
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun AlbumArtistField(
+fun MultiNameField(
     label: String,
     value: String,
     onChange: (String) -> Unit,
     mixed: Boolean = false,
     suggest: (query: String) -> List<String> = { emptyList() }
 ) {
-    // 이미 확정된 사람들 (value 에 · 가 있을 때만 여러 명으로 봄)
-    // 한 명만 있을 때는 value 전체가 입력 중 글이라 칩으로 안 쪼갬
+    // 이미 확정된 항목 (value 에 · 가 있을 때만 여러 개로 봄)
+    // 하나만일 때는 value 전체가 입력 중 글이라 칩으로 안 쪼갬
     val multi = MULTI_ARTIST_SEP in value
     var chips by remember {
         mutableStateOf(if (multi) splitMultiArtist(value) else emptyList())
