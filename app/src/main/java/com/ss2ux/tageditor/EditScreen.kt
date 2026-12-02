@@ -240,9 +240,12 @@ fun EditScreen(
     val iArtist = if (trackMode) (tTag?.artist ?: "") else if (tags.artist.mixed) "" else tags.artist.value
     val iAlbumArtist =
         if (trackMode) (tTag?.albumArtist ?: "") else if (tags.albumArtist.mixed) "" else tags.albumArtist.value
-    // 장르: 항상 빈칸으로 시작하고, 빈칸인 채로 저장하면 장르를 모두 지운다 (RJ번호를 빼고 넣는 것처럼 장르도 날림)
-    val iGenre = ""
+    // 장르: 파일에 있는 값을 그대로 보여 준다. 곡마다 다르면 빈칸 + mixed 표시.
+    // 사용자가 비우고 저장할 때만 장르 프레임을 삭제한다.
+    val iGenre =
+        if (trackMode) (tTag?.genre ?: "") else if (tags.genre.mixed) "" else tags.genre.value
     val genreHas = if (trackMode) !(tTag?.genre).isNullOrBlank() else (tags.genre.value.isNotBlank() || tags.genre.mixed)
+    val mGenre = !trackMode && tags.genre.mixed
     val iYear = (if (trackMode) (tTag?.year ?: "") else if (tags.year.mixed) "" else tags.year.value)
         .filter { it.isDigit() }.take(8)
 
@@ -499,7 +502,8 @@ fun EditScreen(
     // 원본 태그에 "성우"가 들어 있어도 정리된 값과 다르면 저장 대상이 된다
     val cArtist = artistFinal != iArtist.trim()
     val cAlbumArtist = albumArtistFinal != iAlbumArtist.trim()
-    val cGenre = genreHas || genreText.trim().isNotEmpty()   // 지울 장르가 있거나, 새로 입력했으면 바뀐 것
+    // 장르: 화면에 보이는 값이 원본과 다를 때만 변경으로 친다 (빈칸으로 바꾸면 삭제)
+    val cGenre = genreText.trim() != iGenre.trim()
     val cYear = yearDigits != iYear
     val anyChange = cTitle || cTrackNo || cAlbum || cArtist || cAlbumArtist || cGenre || cYear || newArt != null
     // 바꿀 폴더 이름 = 앨범 입력칸의 제목(치환 규칙 적용) + 공백 + RJ번호
@@ -557,8 +561,10 @@ fun EditScreen(
                                 artist = if (cArtist || rulesWouldChange) artistFinal else null,
                                 albumArtist = if (cAlbumArtist || rulesWouldChange) albumArtistFinal else null,
                                 year = if (cYear) formatYear(yearDigits) else null,
-                                // 빈칸이면 "" -> 장르 프레임 삭제. 화면에 안 보이는 이상한 값도 같이 지워진다
-                                genre = genreText.trim(),
+                                // 장르가 바뀐 경우에만 전달. 빈 문자열이면 프레임 삭제, null 이면 손대지 않음
+                                genre = if (cGenre || (rulesWouldChange && genreText.trim().isNotEmpty())) {
+                                    genreText.trim()
+                                } else null,
                                 artJpeg = newArt?.jpeg,
                                 renameFolder = if (folderRenameOn) folderTarget else null
                         )
@@ -821,7 +827,15 @@ fun EditScreen(
                     modifier = Modifier.fillMaxWidth().padding(top = 12.dp)
                 )
 
-                EditField("장르", genreText, { genreText = it }, hint = "비워 두고 저장하면 장르가 모두 지워져요")
+                EditField(
+                    "장르",
+                    genreText,
+                    { genreText = it },
+                    mixed = mGenre,
+                    hint = if (mGenre) "곡마다 장르가 달라요. 입력하면 전체에 적용돼요"
+                    else if (genreHas) "비우고 저장하면 장르가 삭제돼요"
+                    else "장르 없음"
+                )
 
                 Box(modifier = Modifier.padding(bottom = 96.dp))
             }
