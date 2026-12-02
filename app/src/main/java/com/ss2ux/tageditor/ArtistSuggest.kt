@@ -22,10 +22,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 /**
- * 기기 MediaStore 의 앨범 아티스트 태그 모음 (파일 미개방).
+ * 기기 MediaStore 의 장르 태그 모음 (파일 미개방).
  * API 30+ 만 지원. 많이 쓰인 이름이 앞에 온다.
+ * (예전 앨범 아티스트 추천 풀 → 장르로 이전)
  */
-object AlbumArtistIndex {
+object GenreIndex {
     @Volatile
     var names: List<String> = emptyList()
 
@@ -33,7 +34,7 @@ object AlbumArtistIndex {
         if (Build.VERSION.SDK_INT < 30) return names
         val counts = HashMap<String, Int>()
         try {
-            val col = MediaStore.Audio.AudioColumns.ALBUM_ARTIST
+            val col = MediaStore.Audio.Media.GENRE
             context.contentResolver.query(
                 MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
                 arrayOf(col),
@@ -52,7 +53,7 @@ object AlbumArtistIndex {
         }
         val merged = HashMap<String, Int>(counts)
         for ((full, n) in counts) {
-            // 아티스트 형식 "A / B" 와 앨범 아티스트 형식 "A · B" 모두 조각으로 후보 추가
+            // "A · B" / "A / B" 조각도 후보에 추가
             val parts = when {
                 " · " in full -> full.split(" · ")
                 " / " in full -> full.split(" / ")
@@ -66,6 +67,15 @@ object AlbumArtistIndex {
         names = merged.entries.sortedByDescending { it.value }.map { it.key }
         return names
     }
+}
+
+/** @deprecated 장르 인덱스로 대체. 호환용 별칭 */
+@Deprecated("Use GenreIndex", ReplaceWith("GenreIndex"))
+object AlbumArtistIndex {
+    var names: List<String>
+        get() = GenreIndex.names
+        set(_) {}
+    fun load(context: Context): List<String> = GenreIndex.load(context)
 }
 
 /** 목록 화면 앨범들의 아티스트 이름 (목록 갱신 시 update) */
@@ -88,15 +98,14 @@ object ArtistIndex {
     }
 }
 
-/** 앨범 아티스트 입력 추천 (최대 6개) */
-fun suggestAlbumArtists(
+/** 장르 입력 추천 (최대 6개). 기기 장르 + 현재 앨범 태그 */
+fun suggestGenres(
     query: String,
-    artistText: String,
     tags: AlbumTags,
-    deviceAlbumArtists: List<String>
+    deviceGenres: List<String>
 ): List<String> {
     val pool = ArrayList<String>()
-    pool.addAll(deviceAlbumArtists)
+    pool.addAll(deviceGenres)
     fun addWithParts(v: String) {
         val t = v.trim()
         if (t.isEmpty()) return
@@ -111,14 +120,10 @@ fun suggestAlbumArtists(
             if (x.isNotEmpty()) pool.add(x)
         }
     }
-    addWithParts(artistText)
-    addWithParts(tags.albumArtist.value)
-    addWithParts(tags.artist.value)
+    addWithParts(tags.genre.value)
     for (t in tags.perTrack.values) {
-        addWithParts(t.artist)
-        addWithParts(t.albumArtist)
+        addWithParts(t.genre)
     }
-    pool.addAll(ArtistIndex.names)
 
     val seen = HashSet<String>()
     val starts = ArrayList<String>()
