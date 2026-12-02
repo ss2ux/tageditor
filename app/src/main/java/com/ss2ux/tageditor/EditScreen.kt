@@ -203,10 +203,10 @@ fun EditScreen(
 ) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
-    // 이 기기의 다른 앨범들에 적힌 "앨범 아티스트" 목록 (추천용). 수정 화면을 열 때 한 번 읽는다.
-    var deviceAlbumArtists by remember { mutableStateOf(AlbumArtistIndex.names) }
+    // 기기 장르 목록 (다중 장르 추천용). 수정 화면을 열 때 한 번 읽는다.
+    var deviceGenres by remember { mutableStateOf(GenreIndex.names) }
     LaunchedEffect(Unit) {
-        deviceAlbumArtists = withContext(Dispatchers.IO) { AlbumArtistIndex.load(ctx) }
+        deviceGenres = withContext(Dispatchers.IO) { GenreIndex.load(ctx) }
     }
     val trackMode = track != null
     val tTag = track?.let { tags.perTrack[it.id] }
@@ -461,8 +461,9 @@ fun EditScreen(
     var trackNoText by remember { mutableStateOf(iTrackNo) }
     var albumText by remember { mutableStateOf(iAlbum) }
     var artistText by remember { mutableStateOf(ArtistCleaner.clean(iArtist.ifBlank { autoArtist })) }
-    var albumArtistText by remember { mutableStateOf(ArtistCleaner.cleanAlbumArtist(iAlbumArtist.ifBlank { autoAlbumArtist })) }
-    var genreText by remember { mutableStateOf(iGenre) }
+    var albumArtistText by remember { mutableStateOf((iAlbumArtist.ifBlank { autoAlbumArtist }).trim()) }
+    // 장르: 예전 앨범 아티스트처럼 다중(·) + 추천
+    var genreText by remember { mutableStateOf(ArtistCleaner.cleanAlbumArtist(iGenre)) }
     var yearDigits by remember { mutableStateOf(iYear.ifBlank { autoYear }) }
 
     var newArt by remember { mutableStateOf<NewArt?>(null) }
@@ -496,14 +497,15 @@ fun EditScreen(
     val cTitle = trackMode && title.trim() != iTitle.trim()
     val cTrackNo = trackMode && trackNoText != iTrackNo
     val cAlbum = albumText.trim() != tagAlbum.trim()
-    // 아티스트: 기존처럼 공백·/ → " / " . 앨범 아티스트: 중점 " · " 만으로 여러 명
+    // 아티스트: 공백·/ → " / " . 장르: 중점 " · " 로 여러 값. 앨범 아티스트는 단순 문자열.
     val artistFinal = ArtistCleaner.clean(artistText.trim().trimEnd('/').trim())
-    val albumArtistFinal = ArtistCleaner.cleanAlbumArtist(normalizeMultiArtist(albumArtistText))
+    val albumArtistFinal = albumArtistText.trim()
+    val genreFinal = ArtistCleaner.cleanAlbumArtist(normalizeMultiArtist(genreText))
     // 원본 태그에 "성우"가 들어 있어도 정리된 값과 다르면 저장 대상이 된다
     val cArtist = artistFinal != iArtist.trim()
     val cAlbumArtist = albumArtistFinal != iAlbumArtist.trim()
-    // 장르: 화면에 보이는 값이 원본과 다를 때만 변경으로 친다 (빈칸으로 바꾸면 삭제)
-    val cGenre = genreText.trim() != iGenre.trim()
+    // 장르: 정리된 값이 원본(정리 후)과 다를 때만 변경 (빈칸이면 삭제)
+    val cGenre = genreFinal != ArtistCleaner.cleanAlbumArtist(iGenre)
     val cYear = yearDigits != iYear
     val anyChange = cTitle || cTrackNo || cAlbum || cArtist || cAlbumArtist || cGenre || cYear || newArt != null
     // 바꿀 폴더 이름 = 앨범 입력칸의 제목(치환 규칙 적용) + 공백 + RJ번호
@@ -524,7 +526,7 @@ fun EditScreen(
             album = NameCleaner.clean(albumText).ifBlank { null },
             artist = artistFinal.ifBlank { null },
             albumArtist = albumArtistFinal.ifBlank { null },
-            genre = genreText.trim().ifEmpty { null }
+            genre = genreFinal.ifEmpty { null }
         )
         TagRules.applyTo(ctx, probe).second.isNotEmpty()
     }
@@ -562,8 +564,8 @@ fun EditScreen(
                                 albumArtist = if (cAlbumArtist || rulesWouldChange) albumArtistFinal else null,
                                 year = if (cYear) formatYear(yearDigits) else null,
                                 // 장르가 바뀐 경우에만 전달. 빈 문자열이면 프레임 삭제, null 이면 손대지 않음
-                                genre = if (cGenre || (rulesWouldChange && genreText.trim().isNotEmpty())) {
-                                    genreText.trim()
+                                genre = if (cGenre || (rulesWouldChange && genreFinal.isNotEmpty())) {
+                                    genreFinal
                                 } else null,
                                 artJpeg = newArt?.jpeg,
                                 renameFolder = if (folderRenameOn) folderTarget else null
@@ -790,7 +792,7 @@ fun EditScreen(
                     TextButton(
                         onClick = {
                             if (artistMajor.isNotEmpty()) artistText = ArtistCleaner.clean(artistMajor)
-                            if (albumArtistMajor.isNotEmpty()) albumArtistText = ArtistCleaner.cleanAlbumArtist(albumArtistMajor)
+                            if (albumArtistMajor.isNotEmpty()) albumArtistText = albumArtistMajor.trim()
                             if (yearMajor.isNotEmpty()) yearDigits = yearMajor
                         },
                         modifier = Modifier.align(Alignment.End)
@@ -798,14 +800,13 @@ fun EditScreen(
                 }
                 JpHint(artistText)
                 ArtistField("아티스트", artistText, { artistText = it }, mArtist)
-                JpHint(albumArtistText)
-                // 앨범 아티스트: 이름 공백 유지, 여러 명만 「추가」·중점 구분, 추천은 입력 중 글자 기준
-                AlbumArtistField(
-                    label = "앨범 아티스트",
-                    value = albumArtistText,
-                    onChange = { albumArtistText = it },
+                // 앨범 아티스트: 단순 입력 (다중·추천 없음)
+                EditField(
+                    "앨범 아티스트",
+                    albumArtistText,
+                    { albumArtistText = it },
                     mixed = mAlbumArtist,
-                    suggest = { q -> suggestAlbumArtists(q, artistText, tags, deviceAlbumArtists) }
+                    hint = if (mAlbumArtist) "여러 값 · 그대로 두면 변경 안 함" else null
                 )
 
                 // 연도: 숫자만 입력, 점은 자동
@@ -827,14 +828,13 @@ fun EditScreen(
                     modifier = Modifier.fillMaxWidth().padding(top = 12.dp)
                 )
 
-                EditField(
-                    "장르",
-                    genreText,
-                    { genreText = it },
+                // 장르: 다중(띄어쓰기→칩, 저장 " · ") + 추천
+                MultiNameField(
+                    label = "장르",
+                    value = genreText,
+                    onChange = { genreText = it },
                     mixed = mGenre,
-                    hint = if (mGenre) "곡마다 장르가 달라요. 입력하면 전체에 적용돼요"
-                    else if (genreHas) "비우고 저장하면 장르가 삭제돼요"
-                    else "장르 없음"
+                    suggest = { q -> suggestGenres(q, tags, deviceGenres) }
                 )
 
                 Box(modifier = Modifier.padding(bottom = 96.dp))
