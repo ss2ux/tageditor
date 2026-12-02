@@ -116,6 +116,78 @@ fun queryAlbumArtistGroups(context: Context, folders: Set<String>): List<AlbumAr
     }.sortedBy { it.name.lowercase() }
 }
 
+/**
+ * 일회성: 선택 폴더 안 곡의 앨범 아티스트(TPE2) 값을 장르(TCON)로 옮기고
+ * 앨범 아티스트는 비운다. 이미 장르가 있으면 덮어쓴다.
+ * mp3만 처리.
+ */
+fun moveAlbumArtistToGenre(context: Context, folders: Set<String>): String {
+    if (Build.VERSION.SDK_INT < 30 || folders.isEmpty()) {
+        return "Android 11 이상 · 폴더가 선택된 경우에만 사용할 수 있어요"
+    }
+    val collection = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+    val cols = arrayOf(
+        MediaStore.Audio.Media._ID,
+        MediaStore.Audio.Media.ALBUM_ARTIST,
+        MediaStore.Audio.Media.RELATIVE_PATH,
+        MediaStore.Audio.Media.DISPLAY_NAME
+    )
+    val where = folders.joinToString(" OR ") { "${MediaStore.Audio.Media.RELATIVE_PATH} LIKE ?" }
+    val args = folders.map { "$it/%" }.toTypedArray()
+    data class Item(val id: Long, val aa: String, val rel: String)
+    val items = ArrayList<Item>()
+    context.contentResolver.query(collection, cols, where, args, null)?.use { c ->
+        val iId = c.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
+        val iAa = c.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM_ARTIST)
+        val iPath = c.getColumnIndexOrThrow(MediaStore.Audio.Media.RELATIVE_PATH)
+        val iName = c.getColumnIndexOrThrow(MediaStore.Audio.Media.DISPLAY_NAME)
+        while (c.moveToNext()) {
+            val full = (c.getString(iAa) ?: "").trim()
+            if (full.isEmpty() || full == "<unknown>") continue
+            val path = c.getString(iPath) ?: continue
+            val name = c.getString(iName) ?: continue
+            items.add(Item(c.getLong(iId), full, path + name))
+        }
+    }
+    if (items.isEmpty()) return "옮길 앨범 아티스트가 있는 곡이 없어요"
+
+    val base = Environment.getExternalStorageDirectory()
+    val done = ArrayList<String>()
+    val failed = ArrayList<String>()
+    for (it in items) {
+        val f = File(base, it.rel)
+        try {
+            if (!f.name.endsWith(".mp3", ignoreCase = true)) {
+                failed.add("${f.name} (mp3만)")
+                continue
+            }
+            Id3Writer.write(
+                f,
+                EditRequest(
+                    trackIds = listOf(it.id),
+                    genre = it.aa,
+                    albumArtist = ""
+                )
+            )
+            done.add(f.absolutePath)
+        } catch (e: Throwable) {
+            failed.add("${f.name} (${e.message ?: e.javaClass.simpleName})")
+        }
+    }
+    if (done.isNotEmpty()) {
+        try {
+            val latch = CountDownLatch(done.size)
+            MediaScannerConnection.scanFile(context, done.toTypedArray(), null) { _, _ -> latch.countDown() }
+            latch.await(60, TimeUnit.SECONDS)
+        } catch (_: Throwable) { }
+    }
+    return when {
+        done.size == items.size -> "${done.size}곡 · 앨범 아티스트 → 장르로 이동 (앨범 아티스트 비움)"
+        done.isNotEmpty() -> "${done.size}/${items.size}곡 반영 · 실패 ${failed.size}"
+        else -> failed.firstOrNull() ?: "저장에 실패했어요"
+    }
+}
+
 /** 곡마다 앨범 아티스트 문자열이 다를 수 있으므로 파일별로 기록 */
 fun renameAlbumArtistPart(
     context: Context,

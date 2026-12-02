@@ -195,6 +195,9 @@ fun LibraryScreen() {
     var showSettings by remember { mutableStateOf(false) }
     var showFolderDedup by remember { mutableStateOf(false) }
     var showAlbumArtistBrowse by remember { mutableStateOf(false) }
+    var showMoveAaToGenre by remember { mutableStateOf(false) }
+    var moveAaBusy by remember { mutableStateOf(false) }
+    var moveAaMsg by remember { mutableStateOf<String?>(null) }
     var dedupProps by remember { mutableStateOf<List<FolderNameDedup.Proposal>>(emptyList()) }
     var dedupChecked by remember { mutableStateOf<Set<String>>(emptySet()) }
     var dedupBusy by remember { mutableStateOf(false) }
@@ -450,6 +453,20 @@ fun LibraryScreen() {
                         },
                         modifier = Modifier.padding(top = 4.dp)
                     ) { Text("앨범 아티스트별 보기") }
+                    Text(
+                        "앨범 아티스트 태그 내용을 장르 태그로 한 번에 옮깁니다. 장르는 덮어쓰고, 앨범 아티스트는 비웁니다. mp3만 적용됩니다.",
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 12.dp)
+                    )
+                    TextButton(
+                        onClick = {
+                            showSettings = false
+                            moveAaMsg = null
+                            showMoveAaToGenre = true
+                        },
+                        modifier = Modifier.padding(top = 4.dp)
+                    ) { Text("앨범 아티스트 → 장르로 이동") }
 
                     HorizontalDivider(modifier = Modifier.padding(vertical = 16.dp))
 
@@ -483,6 +500,66 @@ fun LibraryScreen() {
                 onDone = { manualTick++ }
             )
         }
+    }
+
+    if (showMoveAaToGenre) {
+        AlertDialog(
+            onDismissRequest = { if (!moveAaBusy) showMoveAaToGenre = false },
+            title = { Text("앨범 아티스트 → 장르 이동") },
+            text = {
+                Column {
+                    Text(
+                        "선택한 폴더(${folders.joinToString(", ")}) 안 곡에서 " +
+                            "앨범 아티스트 값을 장르로 옮기고, 앨범 아티스트는 비웁니다. " +
+                            "이미 있는 장르는 덮어씁니다. mp3만 처리합니다.",
+                        fontSize = 13.sp
+                    )
+                    moveAaMsg?.let {
+                        Text(
+                            it,
+                            fontSize = 13.sp,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(top = 12.dp)
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !moveAaBusy,
+                    onClick = {
+                        if (moveAaMsg != null) {
+                            showMoveAaToGenre = false
+                            return@TextButton
+                        }
+                        moveAaBusy = true
+                        Thread {
+                            val result = moveAlbumArtistToGenre(ctx, folders)
+                            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                                moveAaBusy = false
+                                moveAaMsg = result
+                                manualTick++
+                            }
+                        }.start()
+                    }
+                ) {
+                    Text(
+                        when {
+                            moveAaBusy -> "적용 중…"
+                            moveAaMsg != null -> "닫기"
+                            else -> "실행"
+                        }
+                    )
+                }
+            },
+            dismissButton = {
+                if (moveAaMsg == null) {
+                    TextButton(enabled = !moveAaBusy, onClick = { showMoveAaToGenre = false }) {
+                        Text("취소")
+                    }
+                }
+            }
+        )
     }
 
     if (showFolderDedup) {
