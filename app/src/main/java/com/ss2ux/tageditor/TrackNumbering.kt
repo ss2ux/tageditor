@@ -10,16 +10,28 @@ import java.util.concurrent.TimeUnit
 
 /**
  * 7단계: 파일명 맨 앞의 숫자로 트랙번호를 알아내는 도구.
- * - 접두어(tr, track, 트랙, トラック, t)가 있으면 뒤에 숫자만 와도 인식: track1, 트랙 2, t3
- * - 1a, 1B, 1c / 2-A, 2_B 처럼 숫자 뒤 영문 한 글자(구분 기호 포함)도 그 숫자로 인식
- * - 맨 앞 # / ＃ 은 무시
- * - 숫자 뒤가 공백·_·-·.·제목 글자여도 인식 (최대 3자리 → "1999" 연도는 오인하지 않음)
- * - 전각 숫자 ０１２ → 반각 변환, 한자 숫자 一・十一・二十 등도 인식
+ * - 맨 앞 숫자: 1, 01_, 1_, 10 곡명, (1), (1)_, 1)_, 【11】 등
+ * - 접두어 + 숫자: トラック1, tr1, Tr1, TR1, tr_1, tr-1, track1, 트랙 2, t3
+ *   (접두어와 숫자 사이 공백/_/-/. 허용)
+ * - 파일명 안의 トラック/track/트랙 + 숫자도 인식
+ * - 맨 앞 # / ＃ 무시, 전각 숫자·한자 숫자 인식
+ * - 제목 중간/끝의 임의의 숫자(タイトル10, パート2 등)는 인식하지 않음
  * 트랙명(제목 태그)은 바꾸지 않고 트랙번호만 쓴다.
  */
 object TrackNumbering {
+    // 접두어와 숫자 사이 허용: 공백, _, -, ., 전각 공백/하이픈 등
+    private val prefixSepClass = """[\s_\-.\u3000\u2010-\u2015\uFF0D]*"""
+
+    /** 맨 앞 접두어 (tr1, TR_1, track-1, トラック 1, t1 …) */
     private val prefixPattern =
-        Regex("""^(?:tr(?:ack)?|트랙|トラック|ﾄﾗｯｸ|t)\s*""", RegexOption.IGNORE_CASE)
+        Regex("^(?:tr(?:ack)?|트랙|トラック|ﾄﾗｯｸ|t)$prefixSepClass", RegexOption.IGNORE_CASE)
+
+    /** 파일명 어디든 トラック/track/트랙 + 숫자 (앞번호가 없을 때만) */
+    private val trackPrefixAnywhere =
+        Regex("(?:tr(?:ack)?|트랙|トラック|ﾄﾗｯｸ)$prefixSepClass" + """0*(\d{1,3})(?!\d)""", RegexOption.IGNORE_CASE)
+
+    // 여는 괄호/대괄호 (반각·전각)
+    private val openBrackets = setOf('(', '（', '[', '［', '【', '〔', '〈', '《')
 
     /** 한자 숫자 한 글자 → 값 */
     private val kanjiDigit = mapOf(
@@ -111,15 +123,17 @@ object TrackNumbering {
     }
 
     /**
-     * 정규화된 이름에서 맨 앞(또는 접두어 다음) 1~3자리 숫자를 읽는다.
+     * 정규화된 이름에서 맨 앞(또는 접두어/괄호 다음) 1~3자리 숫자를 읽는다.
      * 뒤에 더 긴 숫자 런이 이어지면(1999) 버림. 그 외 비숫자·끝이면 OK.
      */
     private fun extractLeadingNumber(name: String): Int? {
         var s = name
         // 접두어 제거
         prefixPattern.find(s)?.let { s = s.substring(it.range.last + 1) }
+        // 맨 앞 여는 괄호/대괄호 + 공백 제거  →  (1)  (10)  【11】  등
+        s = s.trimStart { it in openBrackets || it == ' ' || it == '\t' || it == '\u3000' }
 
-        // 선행 0 포함 숫자 런 길이 확인
+        // 선행 0 포함 숫자 런
         var i = 0
         while (i < s.length && s[i] == '0') i++
         val startDigits = i
@@ -134,9 +148,9 @@ object TrackNumbering {
         }
         // 1~3자리만 허용. 4자리 이상이면 연도 등으로 보고 스킵
         if (digitLen > 3) return null
-        // 숫자 런 전체가 3자리를 넘으면(선행 0 포함) 안 됨 → 이미 digitLen만 봄
         val numStr = s.substring(startDigits, i)
-        // 뒤에 숫자가 더 있으면(위에서 digitLen으로 잘랐으므로 없음) / 비숫자 또는 끝이면 OK
+        // 숫자 뒤에 닫는 괄호가 있으면 건너뛰어도 됨 (이미 숫자는 확보)
+        // 뒤에 숫자가 더 이어지면 안 됨 (위에서 런을 자름)
         if (i < s.length && s[i] in '0'..'9') return null
         return numStr.toIntOrNull()?.takeIf { it >= 0 }
     }
@@ -149,7 +163,12 @@ object TrackNumbering {
             for (ch in raw) append(if (ch in '\uFF10'..'\uFF19') ('0' + (ch - '\uFF10')) else ch)
         }
         val name = convertJapaneseNumbers(half)
-        return extractLeadingNumber(name)
+        // 1) 맨 앞 번호 (접두어·괄호 포함)
+        extractLeadingNumber(name)?.let { return it }
+        // 2) 파일명 어디든 トラック/track/트랙 + 숫자만 추가 인식 (임의의 끝·중간 숫자는 무시)
+        trackPrefixAnywhere.find(name)?.groupValues?.getOrNull(1)
+            ?.toIntOrNull()?.takeIf { it >= 0 }?.let { return it }
+        return null
     }
 
     /** 미리보기 한 줄. guessed = 파일명에서 못 읽어서 순서대로 매긴 번호 */
