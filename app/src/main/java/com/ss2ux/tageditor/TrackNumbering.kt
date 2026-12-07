@@ -11,28 +11,17 @@ import java.util.concurrent.TimeUnit
 /**
  * 7단계: 파일명 맨 앞의 숫자로 트랙번호를 알아내는 도구.
  * - 접두어(tr, track, 트랙, トラック, t)가 있으면 뒤에 숫자만 와도 인식: track1, 트랙 2, t3
- * - 1a, 1B, 1c 처럼 숫자 뒤에 영문 한 글자가 붙은 것도 그 숫자(1)로 인식
- * - 맨 앞에 #(또는 # 와 공백)이 있어도 없는 것처럼 똑같이 처리: #1, #1-A, #1-b -> 1
- * - 2-A, 2-B, 3_a, 2 - A, 2–B(긴 하이픈) 처럼 숫자 뒤에 구분 기호(- _ .)와 영문 한 글자도 그 숫자(2)로 인식
- * - 접두어가 없으면 숫자 뒤에 비숫자(공백, _, -, ., 한글/가나/한자 제목 등)가 오거나 숫자만 있어도 인식
- *   (최대 3자리라 "1999" 같은 연도는 4번째 자리가 숫자라 오인하지 않음)
- * - 전각 숫자(０１２) → 반각으로 바꿔 인식, 한자 숫자(一・十一・二十 등)도 인식
- * 트랙명(제목 태그)은 절대 바꾸지 않고, 트랙번호만 쓴다.
+ * - 1a, 1B, 1c / 2-A, 2_B 처럼 숫자 뒤 영문 한 글자(구분 기호 포함)도 그 숫자로 인식
+ * - 맨 앞 # / ＃ 은 무시
+ * - 숫자 뒤가 공백·_·-·.·제목 글자여도 인식 (최대 3자리 → "1999" 연도는 오인하지 않음)
+ * - 전각 숫자 ０１２ → 반각 변환, 한자 숫자 一・十一・二十 등도 인식
+ * 트랙명(제목 태그)은 바꾸지 않고 트랙번호만 쓴다.
  */
 object TrackNumbering {
-    // 숫자 뒤에 올 수 있는 것: 끝, 또는 숫자가 아닌 글자(제목/구분자). 전각 공백·전각 구두점도 \D에 포함됨.
-    private val withPrefix =
-        Regex("""^(?:tr(?:ack)?|트랙|トラック|ﾄﾗｯｸ|t)\s*0*(\d{1,3})(?=\D|$)""", RegexOption.IGNORE_CASE)
-    private val plainNumber = Regex("""^0*(\d{1,3})(?=\D|$)""")
-    // 1a, 1B, 02c 처럼 숫자 바로 뒤에 영문 한 글자: 모두 그 숫자 트랙으로 본다
-    private val numberLetter = Regex("""^0*(\d{1,3})[A-Za-z](?=\D|$)""")
+    private val prefixPattern =
+        Regex("""^(?:tr(?:ack)?|트랙|トラック|ﾄﾗｯｸ|t)\s*""", RegexOption.IGNORE_CASE)
 
-    // 2-A, 2-B, 3_a, 2 - A, 2–B 처럼 숫자 + (공백) + 구분 기호 + (공백) + 영문 한 글자
-    // 구분 기호에는 일반 하이픈 외에 – — ‐ ‑ ‒ ― － 같은 비슷한 줄표도 포함
-    private val numberSepLetter =
-        Regex("""^0*(\d{1,3})\s*[\-_.\u2010-\u2015\uFF0D]\s*[A-Za-z](?=\D|$)""")
-
-    /** 한자 숫자 한 글자 → 값. 〇/零=0, 一/壱=1 … 九=9 */
+    /** 한자 숫자 한 글자 → 값 */
     private val kanjiDigit = mapOf(
         '〇' to 0, '零' to 0,
         '一' to 1, '壱' to 1, '壹' to 1,
@@ -48,10 +37,8 @@ object TrackNumbering {
     private val kanjiNumChars = kanjiDigit.keys + setOf('十', '百', '千')
 
     /**
-     * 문자열에 나오는 한자 숫자 구간을 아라비아 숫자로 바꾼다.
-     * 예: 一 → 1, 十一 → 11, 二十三 → 23, 百一 → 101, 一二 → 12, トラック二 → トラック2
-     * 十/百/千이 없으면 연속 단위 숫자를 자릿수로 이어 붙인다 (一二三 → 123).
-     * 트랙번호로 쓰일 만한 0~999만 처리한다.
+     * 한자 숫자 구간을 아라비아 숫자 문자열로 바꾼다.
+     * 一→1, 十一→11, 二十三→23, 一二→12, トラック二→トラック2
      */
     private fun convertJapaneseNumbers(s: String): String {
         if (s.none { it in kanjiNumChars }) return s
@@ -67,14 +54,14 @@ object TrackNumbering {
             var value = 0
             var current = 0
             var hasDigit = false
-            var usedPlace = false          // 十/百/千을 썼는지
-            val unitDigits = StringBuilder() // 자릿수 방식용 (一二 → "12")
+            var usedPlace = false
+            val unitDigits = StringBuilder()
 
             while (i < s.length && s[i] in kanjiNumChars) {
                 val ch = s[i]
                 when {
                     ch in kanjiDigit -> {
-                        val d = kanjiDigit[ch]!!
+                        val d = kanjiDigit.getValue(ch)
                         current = d
                         hasDigit = true
                         if (!usedPlace) unitDigits.append(d)
@@ -113,7 +100,6 @@ object TrackNumbering {
                 !hasDigit -> null
                 usedPlace && value in 0..999 -> value.toString()
                 !usedPlace && unitDigits.isNotEmpty() -> {
-                    // 一二三 → 123 처럼 자릿수로 해석, 3자리 이하만
                     val n = unitDigits.toString().toIntOrNull()
                     if (n != null && n in 0..999) n.toString() else null
                 }
@@ -124,17 +110,46 @@ object TrackNumbering {
         return sb.toString()
     }
 
+    /**
+     * 정규화된 이름에서 맨 앞(또는 접두어 다음) 1~3자리 숫자를 읽는다.
+     * 뒤에 더 긴 숫자 런이 이어지면(1999) 버림. 그 외 비숫자·끝이면 OK.
+     */
+    private fun extractLeadingNumber(name: String): Int? {
+        var s = name
+        // 접두어 제거
+        prefixPattern.find(s)?.let { s = s.substring(it.range.last + 1) }
+
+        // 선행 0 포함 숫자 런 길이 확인
+        var i = 0
+        while (i < s.length && s[i] == '0') i++
+        val startDigits = i
+        while (i < s.length && s[i] in '0'..'9') i++
+        val digitLen = i - startDigits
+        if (digitLen == 0) {
+            // 전부 0만 있었던 경우 (0, 00, 000)
+            if (startDigits in 1..3 && (i >= s.length || s[i] !in '0'..'9')) {
+                return 0
+            }
+            return null
+        }
+        // 1~3자리만 허용. 4자리 이상이면 연도 등으로 보고 스킵
+        if (digitLen > 3) return null
+        // 숫자 런 전체가 3자리를 넘으면(선행 0 포함) 안 됨 → 이미 digitLen만 봄
+        val numStr = s.substring(startDigits, i)
+        // 뒤에 숫자가 더 있으면(위에서 digitLen으로 잘랐으므로 없음) / 비숫자 또는 끝이면 OK
+        if (i < s.length && s[i] in '0'..'9') return null
+        return numStr.toIntOrNull()?.takeIf { it >= 0 }
+    }
+
     fun parse(fileName: String): Int? {
-        // 맨 앞의 # (＃ 포함)은 없는 것으로 본다: #1 -> 1, #1-A -> 1, # 2_b -> 2
+        // 맨 앞의 # (＃ 포함)은 없는 것으로 본다
         val raw = fileName.substringBeforeLast('.').trim().trimStart('#', '\uFF03', ' ', '\t')
-        // 전각 숫자(１２３)는 일반 숫자로 바꾸고, 한자 숫자(一・二・十一 등)도 아라비아 숫자로 바꾼다
+        // 전각 숫자 → 반각, 한자 숫자 → 아라비아
         val half = buildString {
             for (ch in raw) append(if (ch in '\uFF10'..'\uFF19') ('0' + (ch - '\uFF10')) else ch)
         }
         val name = convertJapaneseNumbers(half)
-        val m = withPrefix.find(name) ?: plainNumber.find(name) ?: numberLetter.find(name)
-            ?: numberSepLetter.find(name) ?: return null
-        return m.groupValues[1].toIntOrNull()?.takeIf { it >= 0 }
+        return extractLeadingNumber(name)
     }
 
     /** 미리보기 한 줄. guessed = 파일명에서 못 읽어서 순서대로 매긴 번호 */
