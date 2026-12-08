@@ -416,7 +416,7 @@ fun AlbumArtistBrowseScreen(
             "탭: 앨범 목록 열기/닫기 · 길게 누르기: 이름 변경",
             fontSize = 12.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = 16.dp, bottom = 8.dp)
+            modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp)
         )
         if (Build.VERSION.SDK_INT < 30) {
             Text(
@@ -572,7 +572,7 @@ fun GenreBrowseScreen(
             "탭: 앨범 목록 열기/닫기 · 길게 누르기: 이름 변경",
             fontSize = 12.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = 16.dp, bottom = 8.dp)
+            modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp)
         )
         if (loading) {
             CircularProgressIndicator(Modifier.padding(24.dp).align(Alignment.CenterHorizontally))
@@ -697,7 +697,7 @@ fun MissingSubtitlesScreen(
             "txt / lrc / srt / vtt (곡명.mp3.vtt 포함)가 없는 앨범",
             fontSize = 12.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = 16.dp, bottom = 8.dp)
+            modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp)
         )
         if (loading) {
             CircularProgressIndicator(Modifier.padding(24.dp).align(Alignment.CenterHorizontally))
@@ -708,7 +708,7 @@ fun MissingSubtitlesScreen(
                 "${missing.size}개 앨범",
                 fontSize = 12.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 16.dp, bottom = 4.dp)
+                modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 4.dp)
             )
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 LazyVerticalGrid(
