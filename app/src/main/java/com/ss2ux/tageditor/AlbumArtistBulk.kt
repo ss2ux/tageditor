@@ -17,9 +17,8 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
@@ -393,7 +392,7 @@ fun AlbumArtistBrowseScreen(
     var newName by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
-    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+    val gridState = rememberLazyGridState()
 
     fun reload() {
         scope.launch {
@@ -405,6 +404,13 @@ fun AlbumArtistBrowseScreen(
 
     LaunchedEffect(folders) { reload() }
 
+    // 펼친 그룹의 앨범 (헤더+카드가 한 그리드에 들어가 스크롤바가 같이 반응)
+    val expandedAlbums = remember(expanded, albums, groups) {
+        val name = expanded ?: return@remember emptyList()
+        val g = groups.find { it.name == name } ?: return@remember emptyList()
+        albumsForTrackIds(albums, g.trackFull.keys)
+    }
+
     Column(Modifier.fillMaxSize()) {
         Text(
             "앨범 아티스트",
@@ -413,7 +419,7 @@ fun AlbumArtistBrowseScreen(
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
         )
         Text(
-            "탭: 앨범 목록 열기/닫기 · 길게 누르기: 이름 변경",
+            "탭: 앨범(아트) 열기/닫기 · 길게 누르기: 이름 변경",
             fontSize = 12.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp)
@@ -431,56 +437,73 @@ fun AlbumArtistBrowseScreen(
             Text("표시할 앨범 아티스트가 없어요.", modifier = Modifier.padding(16.dp))
         } else {
             Box(Modifier.weight(1f).fillMaxWidth()) {
-                LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
-                    items(groups, key = { it.name }) { g ->
+                LazyVerticalGrid(
+                    state = gridState,
+                    columns = GridCells.Adaptive(150.dp),
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(start = 12.dp, top = 4.dp, end = 32.dp, bottom = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    groups.forEach { g ->
                         val open = expanded == g.name
-                        Column(
-                            Modifier
-                                .fillMaxWidth()
-                                .combinedClickable(
-                                    onClick = { expanded = if (open) null else g.name },
-                                    onLongClick = {
-                                        editing = g
-                                        newName = g.name
-                                    }
-                                )
-                                .padding(horizontal = 16.dp, vertical = 12.dp)
+                        item(
+                            key = "aa-h-${g.name}",
+                            span = { GridItemSpan(maxLineSpan) }
                         ) {
-                            Text(g.name, fontSize = 16.sp, fontWeight = if (open) FontWeight.Bold else FontWeight.Normal)
-                            Text(
-                                "곡 ${g.trackCount}개" + if (open) " · 앨범 목록" else "",
-                                fontSize = 12.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                            Column(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .combinedClickable(
+                                        onClick = { expanded = if (open) null else g.name },
+                                        onLongClick = {
+                                            editing = g
+                                            newName = g.name
+                                        }
+                                    )
+                                    .padding(horizontal = 4.dp, vertical = 10.dp)
+                            ) {
+                                Text(
+                                    g.name,
+                                    fontSize = 16.sp,
+                                    fontWeight = if (open) FontWeight.Bold else FontWeight.Normal
+                                )
+                                Text(
+                                    buildString {
+                                        append("곡 ${g.trackCount}개")
+                                        if (open) append(" · 앨범 ${expandedAlbums.size}개")
+                                    },
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                HorizontalDivider(Modifier.padding(top = 8.dp))
+                            }
                         }
                         if (open) {
-                            val linked = remember(g.name, albums) {
-                                albumsForTrackIds(albums, g.trackFull.keys)
-                            }
-                            if (linked.isEmpty()) {
-                                Text(
-                                    "연결 앨범 없음 (목록 새로고침 후 다시 시도)",
-                                    fontSize = 12.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(start = 28.dp, bottom = 8.dp)
-                                )
-                            } else {
-                                linked.forEach { al ->
+                            if (expandedAlbums.isEmpty()) {
+                                item(
+                                    key = "aa-empty-${g.name}",
+                                    span = { GridItemSpan(maxLineSpan) }
+                                ) {
                                     Text(
-                                        "· ${al.name}",
-                                        fontSize = 14.sp,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clickable { onOpenAlbum(al) }
-                                            .padding(start = 28.dp, end = 16.dp, top = 4.dp, bottom = 4.dp)
+                                        "연결 앨범 없음 (홈에서 새로고침 후 다시 시도)",
+                                        fontSize = 12.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp)
                                     )
+                                }
+                            } else {
+                                items(
+                                    expandedAlbums,
+                                    key = { "aa-${g.name}-${it.key}" }
+                                ) { al ->
+                                    AlbumCard(al, isNew = false) { onOpenAlbum(al) }
                                 }
                             }
                         }
-                        HorizontalDivider()
                     }
                 }
-                FastListScrollbar(listState, Modifier.align(Alignment.CenterEnd))
+                FastScrollbar(gridState, Modifier.align(Alignment.CenterEnd))
             }
         }
         message?.let {
@@ -549,7 +572,7 @@ fun GenreBrowseScreen(
     var newName by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
-    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+    val gridState = rememberLazyGridState()
 
     fun reload() {
         scope.launch {
@@ -561,6 +584,12 @@ fun GenreBrowseScreen(
 
     LaunchedEffect(folders) { reload() }
 
+    val expandedAlbums = remember(expanded, albums, groups) {
+        val name = expanded ?: return@remember emptyList()
+        val g = groups.find { it.name == name } ?: return@remember emptyList()
+        albumsForTrackIds(albums, g.trackIds)
+    }
+
     Column(Modifier.fillMaxSize()) {
         Text(
             "장르",
@@ -569,7 +598,7 @@ fun GenreBrowseScreen(
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
         )
         Text(
-            "탭: 앨범 목록 열기/닫기 · 길게 누르기: 이름 변경",
+            "탭: 앨범(아트) 열기/닫기 · 길게 누르기: 이름 변경",
             fontSize = 12.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp)
@@ -580,47 +609,73 @@ fun GenreBrowseScreen(
             Text("표시할 장르가 없어요.", modifier = Modifier.padding(16.dp))
         } else {
             Box(Modifier.weight(1f).fillMaxWidth()) {
-                LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
-                    items(groups, key = { it.name }) { g ->
+                LazyVerticalGrid(
+                    state = gridState,
+                    columns = GridCells.Adaptive(150.dp),
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(start = 12.dp, top = 4.dp, end = 32.dp, bottom = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    groups.forEach { g ->
                         val open = expanded == g.name
-                        Column(
-                            Modifier
-                                .fillMaxWidth()
-                                .combinedClickable(
-                                    onClick = { expanded = if (open) null else g.name },
-                                    onLongClick = {
-                                        editing = g
-                                        newName = g.name
-                                    }
-                                )
-                                .padding(horizontal = 16.dp, vertical = 12.dp)
+                        item(
+                            key = "gn-h-${g.name}",
+                            span = { GridItemSpan(maxLineSpan) }
                         ) {
-                            Text(g.name, fontSize = 16.sp, fontWeight = if (open) FontWeight.Bold else FontWeight.Normal)
-                            Text(
-                                "곡 ${g.trackCount}개",
-                                fontSize = 12.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                            Column(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .combinedClickable(
+                                        onClick = { expanded = if (open) null else g.name },
+                                        onLongClick = {
+                                            editing = g
+                                            newName = g.name
+                                        }
+                                    )
+                                    .padding(horizontal = 4.dp, vertical = 10.dp)
+                            ) {
+                                Text(
+                                    g.name,
+                                    fontSize = 16.sp,
+                                    fontWeight = if (open) FontWeight.Bold else FontWeight.Normal
+                                )
+                                Text(
+                                    buildString {
+                                        append("곡 ${g.trackCount}개")
+                                        if (open) append(" · 앨범 ${expandedAlbums.size}개")
+                                    },
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                HorizontalDivider(Modifier.padding(top = 8.dp))
+                            }
                         }
                         if (open) {
-                            val linked = remember(g.name, albums) {
-                                albumsForTrackIds(albums, g.trackIds)
-                            }
-                            linked.forEach { al ->
-                                Text(
-                                    "· ${al.name}",
-                                    fontSize = 14.sp,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable { onOpenAlbum(al) }
-                                        .padding(start = 28.dp, end = 16.dp, top = 4.dp, bottom = 4.dp)
-                                )
+                            if (expandedAlbums.isEmpty()) {
+                                item(
+                                    key = "gn-empty-${g.name}",
+                                    span = { GridItemSpan(maxLineSpan) }
+                                ) {
+                                    Text(
+                                        "연결 앨범 없음 (홈에서 새로고침 후 다시 시도)",
+                                        fontSize = 12.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp)
+                                    )
+                                }
+                            } else {
+                                items(
+                                    expandedAlbums,
+                                    key = { "gn-${g.name}-${it.key}" }
+                                ) { al ->
+                                    AlbumCard(al, isNew = false) { onOpenAlbum(al) }
+                                }
                             }
                         }
-                        HorizontalDivider()
                     }
                 }
-                FastListScrollbar(listState, Modifier.align(Alignment.CenterEnd))
+                FastScrollbar(gridState, Modifier.align(Alignment.CenterEnd))
             }
         }
         message?.let {

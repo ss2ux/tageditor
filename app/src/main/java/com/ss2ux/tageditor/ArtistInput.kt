@@ -184,9 +184,16 @@ fun MultiNameField(
     var chips by remember {
         mutableStateOf(if (multi) splitMultiArtist(value) else emptyList())
     }
-    // 입력 중 글: 여러 명 모드면 다음 이름, 아니면 value 전체
-    var draft by remember {
-        mutableStateOf(if (multi) "" else value)
+    // 입력 중 글 + 커서 (추천 선택 시 커서를 맨 끝으로 보내기 위해 TextFieldValue 사용)
+    var draftTfv by remember {
+        val initial = if (multi) "" else value
+        mutableStateOf(TextFieldValue(initial, TextRange(initial.length)))
+    }
+    val draft get() = draftTfv.text
+
+    fun setDraft(text: String, cursorAtEnd: Boolean = true) {
+        val pos = if (cursorAtEnd) text.length else draftTfv.selection.end.coerceIn(0, text.length)
+        draftTfv = TextFieldValue(text, TextRange(pos))
     }
 
     // 바깥 value 가 바뀌면(불러오기 등) 맞추기
@@ -195,16 +202,16 @@ fun MultiNameField(
             val parts = splitMultiArtist(value)
             if (parts != chips) {
                 chips = parts
-                draft = ""
+                setDraft("")
             }
         } else if (chips.isEmpty() && value != draft) {
-            draft = value
+            setDraft(value)
         }
     }
 
     fun publish(nextChips: List<String>, nextDraft: String) {
         chips = nextChips
-        draft = nextDraft
+        setDraft(nextDraft)
         onChange(
             when {
                 nextChips.isEmpty() -> nextDraft
@@ -218,7 +225,7 @@ fun MultiNameField(
         val t = ArtistCleaner.cleanToken(draft.trim())
         if (t.isEmpty()) return
         if (chips.any { it.equals(t, ignoreCase = true) }) {
-            draft = ""
+            setDraft("")
             return
         }
         publish(chips + t, "")
@@ -260,7 +267,7 @@ fun MultiNameField(
                                     if (next.size <= 1) {
                                         val left = next.firstOrNull().orEmpty()
                                         chips = emptyList()
-                                        draft = left
+                                        setDraft(left)
                                         onChange(left)
                                     } else {
                                         publish(next, draft)
@@ -281,37 +288,37 @@ fun MultiNameField(
                     val t = ArtistCleaner.cleanToken(picked.trim())
                     if (t.isEmpty()) return@SuggestionRow
                     if (chips.isEmpty()) {
-                        // 추천으로 한 명 확정(아직 칩 모드 아님) — 글만 채움
-                        draft = t
+                        // 추천 적용: 전체 문자열로 바꾸고 커서는 맨 끝
+                        setDraft(t, cursorAtEnd = true)
                         onChange(t)
                     } else if (!chips.any { it.equals(t, ignoreCase = true) }) {
                         publish(chips + t, "")
                     } else {
-                        draft = ""
+                        setDraft("")
                     }
                 }
             }
         }
 
         OutlinedTextField(
-            value = draft,
+            value = draftTfv,
             onValueChange = { nv ->
                 // 한글 조합 중에는 composition 이 있을 수 있음 — 공백으로만 확정
-                if (nv.isNotEmpty() && nv.last().isWhitespace()) {
-                    val token = nv.dropLast(1).trim()
+                if (nv.text.isNotEmpty() && nv.text.last().isWhitespace()) {
+                    val token = nv.text.dropLast(1).trim()
                     if (token.isNotEmpty()) {
                         val t = ArtistCleaner.cleanToken(token)
                         if (t.isNotEmpty() && !chips.any { it.equals(t, ignoreCase = true) }) {
                             publish(chips + t, "")
                         } else {
-                            draft = ""
+                            setDraft("")
                         }
                     }
                     return@OutlinedTextField
                 }
-                draft = nv
+                draftTfv = nv
                 // 칩이 아직 없으면 저장 대상 value 도 같이 갱신 (한 명만 넣고 저장해도 빈칸 방지)
-                if (chips.isEmpty()) onChange(nv)
+                if (chips.isEmpty()) onChange(nv.text)
             },
             label = { Text(if (chips.isEmpty()) "이름 입력" else "이름 추가") },
             placeholder = { Text("띄어쓰기로 다음 사람 추가") },
