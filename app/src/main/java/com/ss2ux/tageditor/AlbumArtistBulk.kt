@@ -1,3 +1,5 @@
+@file:OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+
 package com.ss2ux.tageditor
 
 import android.content.ContentUris
@@ -7,20 +9,23 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -244,20 +249,151 @@ fun renameAlbumArtistPart(
     }
 }
 
+/** track id 집합이 포함된 앨범 목록 (홈 목록 기준) */
+fun albumsForTrackIds(albums: List<Album>, trackIds: Set<Long>): List<Album> {
+    if (trackIds.isEmpty()) return emptyList()
+    return albums.filter { a -> a.tracks.any { it.id in trackIds } }
+        .sortedBy { it.name.lowercase() }
+}
+
+data class GenreGroup(
+    val name: String,
+    val trackIds: Set<Long>
+) {
+    val trackCount: Int get() = trackIds.size
+}
+
+fun queryGenreGroups(context: Context, folders: Set<String>): List<GenreGroup> {
+    if (Build.VERSION.SDK_INT < 30 || folders.isEmpty()) return emptyList()
+    val map = LinkedHashMap<String, HashSet<Long>>()
+    val collection = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+    val cols = arrayOf(
+        MediaStore.Audio.Media._ID,
+        MediaStore.Audio.Media.GENRE,
+        MediaStore.Audio.Media.RELATIVE_PATH
+    )
+    val where = folders.joinToString(" OR ") { "${MediaStore.Audio.Media.RELATIVE_PATH} LIKE ?" }
+    val args = folders.map { "$it/%" }.toTypedArray()
+    context.contentResolver.query(collection, cols, where, args, null)?.use { c ->
+        val iId = c.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
+        val iG = c.getColumnIndexOrThrow(MediaStore.Audio.Media.GENRE)
+        while (c.moveToNext()) {
+            val raw = (c.getString(iG) ?: "").trim()
+            if (raw.isEmpty() || raw == "<unknown>") continue
+            val id = c.getLong(iId)
+            for (part in splitAlbumArtistParts(raw)) {
+                map.getOrPut(part) { HashSet() }.add(id)
+            }
+        }
+    }
+    return map.map { (name, ids) -> GenreGroup(name, ids) }
+        .sortedBy { it.name.lowercase() }
+}
+
+fun renameGenrePart(
+    context: Context,
+    from: String,
+    to: String,
+    trackIds: Set<Long>
+): String {
+    if (trackIds.isEmpty()) return "대상 곡이 없어요"
+    val base = Environment.getExternalStorageDirectory()
+    val done = ArrayList<String>()
+    val failed = ArrayList<String>()
+    for (id in trackIds) {
+        val uri = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id)
+        var rel: String? = null
+        var oldGenre = ""
+        context.contentResolver.query(
+            uri,
+            arrayOf(
+                MediaStore.Audio.Media.RELATIVE_PATH,
+                MediaStore.Audio.Media.DISPLAY_NAME,
+                MediaStore.Audio.Media.GENRE
+            ),
+            null, null, null
+        )?.use { c ->
+            if (c.moveToFirst()) {
+                val path = c.getString(0) ?: ""
+                val name = c.getString(1) ?: ""
+                rel = path + name
+                oldGenre = (c.getString(2) ?: "").trim()
+            }
+        }
+        if (rel.isNullOrEmpty()) {
+            failed.add("id=$id (경로 없음)")
+            continue
+        }
+        val newGenre = replaceAlbumArtistPart(oldGenre, from, to) ?: continue
+        val f = File(base, rel)
+        try {
+            if (!f.name.endsWith(".mp3", ignoreCase = true)) {
+                failed.add("${f.name} (mp3만)")
+                continue
+            }
+            Id3Writer.write(f, EditRequest(trackIds = listOf(id), genre = newGenre))
+            done.add(f.absolutePath)
+        } catch (e: Throwable) {
+            failed.add("${f.name} (${e.message ?: e.javaClass.simpleName})")
+        }
+    }
+    if (done.isNotEmpty()) {
+        try {
+            val latch = CountDownLatch(done.size)
+            MediaScannerConnection.scanFile(context, done.toTypedArray(), null) { _, _ -> latch.countDown() }
+            latch.await(30, TimeUnit.SECONDS)
+        } catch (_: Throwable) { }
+    }
+    return when {
+        done.size == trackIds.size -> "${done.size}곡 반영 ($from → $to)"
+        done.isNotEmpty() -> "${done.size}/${trackIds.size}곡 반영 · 실패 ${failed.size}"
+        else -> failed.firstOrNull() ?: "저장에 실패했어요"
+    }
+}
+
+/** 오디오 파일명과 짝인 자막 파일이 있는지 (txt/lrc/srt/vtt, name.ext.vtt 포함) */
+fun audioHasSubtitle(audio: File): Boolean {
+    val parent = audio.parentFile ?: return false
+    val name = audio.name
+    val base = name.substringBeforeLast('.', name)
+    val exts = listOf("txt", "lrc", "srt", "vtt")
+    for (ext in exts) {
+        if (File(parent, "$base.$ext").isFile) return true
+        if (File(parent, "$name.$ext").isFile) return true
+    }
+    return false
+}
+
+/** 자막이 한 곡도 없는 앨범 */
+fun albumsMissingSubtitles(context: Context, albums: List<Album>): List<Album> {
+    val base = Environment.getExternalStorageDirectory()
+    return albums.filter { album ->
+        val tracks = album.tracks
+        if (tracks.isEmpty()) true
+        else tracks.none { t ->
+            val rel = if (t.relPath.isNotEmpty()) t.relPath else album.path + t.displayName
+            audioHasSubtitle(File(base, rel))
+        }
+    }
+}
+
 @Composable
 fun AlbumArtistBrowseScreen(
     folders: Set<String>,
-    onClose: () -> Unit,
+    albums: List<Album>,
+    onOpenAlbum: (Album) -> Unit,
     onDone: () -> Unit
 ) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var groups by remember { mutableStateOf<List<AlbumArtistGroup>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
+    var expanded by remember { mutableStateOf<String?>(null) }
     var editing by remember { mutableStateOf<AlbumArtistGroup?>(null) }
     var newName by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
+    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
 
     fun reload() {
         scope.launch {
@@ -270,25 +406,17 @@ fun AlbumArtistBrowseScreen(
     LaunchedEffect(folders) { reload() }
 
     Column(Modifier.fillMaxSize()) {
-        Row(
-            Modifier.fillMaxWidth().padding(4.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            IconButton(onClick = onClose) {
-                Icon(Icons.Default.ArrowBack, contentDescription = "뒤로")
-            }
-            Text(
-                "앨범 아티스트별 보기",
-                fontSize = 18.sp,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.weight(1f)
-            )
-        }
         Text(
-            "한 이름을 바꾸면, 그 이름이 들어 있는 묶음(예: 아이유 · 로꼬)도 같이 바뀌어요.",
-            fontSize = 13.sp,
+            "앨범 아티스트",
+            fontSize = 18.sp,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
+        )
+        Text(
+            "탭: 앨범 목록 열기/닫기 · 길게 누르기: 이름 변경",
+            fontSize = 12.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+            modifier = Modifier.padding(horizontal = 16.dp, bottom = 8.dp)
         )
         if (Build.VERSION.SDK_INT < 30) {
             Text(
@@ -302,26 +430,57 @@ fun AlbumArtistBrowseScreen(
         } else if (groups.isEmpty()) {
             Text("표시할 앨범 아티스트가 없어요.", modifier = Modifier.padding(16.dp))
         } else {
-            LazyColumn(Modifier.weight(1f)) {
-                items(groups, key = { it.name }) { g ->
-                    Column(
-                        Modifier
-                            .fillMaxWidth()
-                            .clickable {
-                                editing = g
-                                newName = g.name
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
+                    items(groups, key = { it.name }) { g ->
+                        val open = expanded == g.name
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .combinedClickable(
+                                    onClick = { expanded = if (open) null else g.name },
+                                    onLongClick = {
+                                        editing = g
+                                        newName = g.name
+                                    }
+                                )
+                                .padding(horizontal = 16.dp, vertical = 12.dp)
+                        ) {
+                            Text(g.name, fontSize = 16.sp, fontWeight = if (open) FontWeight.Bold else FontWeight.Normal)
+                            Text(
+                                "곡 ${g.trackCount}개" + if (open) " · 앨범 목록" else "",
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        if (open) {
+                            val linked = remember(g.name, albums) {
+                                albumsForTrackIds(albums, g.trackFull.keys)
                             }
-                            .padding(horizontal = 16.dp, vertical = 12.dp)
-                    ) {
-                        Text(g.name, fontSize = 16.sp)
-                        Text(
-                            "곡 ${g.trackCount}개 (단독·묶음 포함)",
-                            fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                            if (linked.isEmpty()) {
+                                Text(
+                                    "연결 앨범 없음 (목록 새로고침 후 다시 시도)",
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(start = 28.dp, bottom = 8.dp)
+                                )
+                            } else {
+                                linked.forEach { al ->
+                                    Text(
+                                        "· ${al.name}",
+                                        fontSize = 14.sp,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable { onOpenAlbum(al) }
+                                            .padding(start = 28.dp, end = 16.dp, top = 4.dp, bottom = 4.dp)
+                                    )
+                                }
+                            }
+                        }
+                        HorizontalDivider()
                     }
-                    HorizontalDivider()
                 }
+                FastListScrollbar(listState, Modifier.align(Alignment.CenterEnd))
             }
         }
         message?.let {
@@ -336,8 +495,7 @@ fun AlbumArtistBrowseScreen(
             text = {
                 Column {
                     Text(
-                        "「${g.name}」이(가) 들어 있는 곡 ${g.trackCount}개에 적용됩니다. " +
-                            "묶음이면 그 자리만 바뀌고 나머지는 유지돼요.",
+                        "「${g.name}」이(가) 들어 있는 곡 ${g.trackCount}개에 적용됩니다.",
                         fontSize = 13.sp
                     )
                     OutlinedTextField(
@@ -372,5 +530,201 @@ fun AlbumArtistBrowseScreen(
                 TextButton(enabled = !busy, onClick = { editing = null }) { Text("취소") }
             }
         )
+    }
+}
+
+@Composable
+fun GenreBrowseScreen(
+    folders: Set<String>,
+    albums: List<Album>,
+    onOpenAlbum: (Album) -> Unit,
+    onDone: () -> Unit
+) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var groups by remember { mutableStateOf<List<GenreGroup>>(emptyList()) }
+    var loading by remember { mutableStateOf(true) }
+    var expanded by remember { mutableStateOf<String?>(null) }
+    var editing by remember { mutableStateOf<GenreGroup?>(null) }
+    var newName by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var message by remember { mutableStateOf<String?>(null) }
+    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+
+    fun reload() {
+        scope.launch {
+            loading = true
+            groups = withContext(Dispatchers.IO) { queryGenreGroups(ctx, folders) }
+            loading = false
+        }
+    }
+
+    LaunchedEffect(folders) { reload() }
+
+    Column(Modifier.fillMaxSize()) {
+        Text(
+            "장르",
+            fontSize = 18.sp,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
+        )
+        Text(
+            "탭: 앨범 목록 열기/닫기 · 길게 누르기: 이름 변경",
+            fontSize = 12.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 16.dp, bottom = 8.dp)
+        )
+        if (loading) {
+            CircularProgressIndicator(Modifier.padding(24.dp).align(Alignment.CenterHorizontally))
+        } else if (groups.isEmpty()) {
+            Text("표시할 장르가 없어요.", modifier = Modifier.padding(16.dp))
+        } else {
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
+                    items(groups, key = { it.name }) { g ->
+                        val open = expanded == g.name
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .combinedClickable(
+                                    onClick = { expanded = if (open) null else g.name },
+                                    onLongClick = {
+                                        editing = g
+                                        newName = g.name
+                                    }
+                                )
+                                .padding(horizontal = 16.dp, vertical = 12.dp)
+                        ) {
+                            Text(g.name, fontSize = 16.sp, fontWeight = if (open) FontWeight.Bold else FontWeight.Normal)
+                            Text(
+                                "곡 ${g.trackCount}개",
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        if (open) {
+                            val linked = remember(g.name, albums) {
+                                albumsForTrackIds(albums, g.trackIds)
+                            }
+                            linked.forEach { al ->
+                                Text(
+                                    "· ${al.name}",
+                                    fontSize = 14.sp,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { onOpenAlbum(al) }
+                                        .padding(start = 28.dp, end = 16.dp, top = 4.dp, bottom = 4.dp)
+                                )
+                            }
+                        }
+                        HorizontalDivider()
+                    }
+                }
+                FastListScrollbar(listState, Modifier.align(Alignment.CenterEnd))
+            }
+        }
+        message?.let {
+            Text(it, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(16.dp))
+        }
+    }
+
+    editing?.let { g ->
+        AlertDialog(
+            onDismissRequest = { if (!busy) editing = null },
+            title = { Text("장르 이름 변경") },
+            text = {
+                Column {
+                    Text("「${g.name}」이(가) 들어 있는 곡 ${g.trackCount}개에 적용됩니다.", fontSize = 13.sp)
+                    OutlinedTextField(
+                        value = newName,
+                        onValueChange = { newName = it },
+                        label = { Text("새 이름") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !busy && newName.trim().isNotEmpty() && newName.trim() != g.name,
+                    onClick = {
+                        val nn = newName.trim()
+                        busy = true
+                        scope.launch {
+                            val result = withContext(Dispatchers.IO) {
+                                renameGenrePart(ctx, g.name, nn, g.trackIds)
+                            }
+                            busy = false
+                            editing = null
+                            message = result
+                            reload()
+                            onDone()
+                        }
+                    }
+                ) { Text(if (busy) "적용 중…" else "적용") }
+            },
+            dismissButton = {
+                TextButton(enabled = !busy, onClick = { editing = null }) { Text("취소") }
+            }
+        )
+    }
+}
+
+@Composable
+fun MissingSubtitlesScreen(
+    albums: List<Album>,
+    onOpenAlbum: (Album) -> Unit
+) {
+    val ctx = LocalContext.current
+    var missing by remember { mutableStateOf<List<Album>>(emptyList()) }
+    var loading by remember { mutableStateOf(true) }
+    val gridState = rememberLazyGridState()
+
+    LaunchedEffect(albums) {
+        loading = true
+        missing = withContext(Dispatchers.IO) { albumsMissingSubtitles(ctx, albums) }
+        loading = false
+    }
+
+    Column(Modifier.fillMaxSize()) {
+        Text(
+            "미번역 (자막 없음)",
+            fontSize = 18.sp,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
+        )
+        Text(
+            "txt / lrc / srt / vtt (곡명.mp3.vtt 포함)가 없는 앨범",
+            fontSize = 12.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 16.dp, bottom = 8.dp)
+        )
+        if (loading) {
+            CircularProgressIndicator(Modifier.padding(24.dp).align(Alignment.CenterHorizontally))
+        } else if (missing.isEmpty()) {
+            Text("자막 없는 앨범이 없어요.", modifier = Modifier.padding(16.dp))
+        } else {
+            Text(
+                "${missing.size}개 앨범",
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 16.dp, bottom = 4.dp)
+            )
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                LazyVerticalGrid(
+                    state = gridState,
+                    columns = GridCells.Adaptive(150.dp),
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(start = 12.dp, top = 8.dp, end = 32.dp, bottom = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    items(missing, key = { it.key }) { album ->
+                        AlbumCard(album, isNew = false) { onOpenAlbum(album) }
+                    }
+                }
+                FastScrollbar(gridState, Modifier.align(Alignment.CenterEnd))
+            }
+        }
     }
 }

@@ -685,13 +685,13 @@ fun TagRulesDialog(onClose: () -> Unit) {
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         Surface(modifier = Modifier.fillMaxSize()) {
-            TagRulesScreen(onClose)
+            TagRulesScreen(onClose = onClose)
         }
     }
 }
 
 @Composable
-private fun TagRulesScreen(onClose: () -> Unit) {
+fun TagRulesScreen(onClose: (() -> Unit)? = null) {
     val ctx = LocalContext.current
     var rules by remember { mutableStateOf(TagRules.load(ctx)) }
     var editing by remember { mutableStateOf<TagRule?>(null) }
@@ -786,7 +786,9 @@ private fun TagRulesScreen(onClose: () -> Unit) {
             modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(onClick = onClose) { Icon(Icons.Default.Close, contentDescription = "닫기") }
+            if (onClose != null) {
+                IconButton(onClick = onClose) { Icon(Icons.Default.Close, contentDescription = "닫기") }
+            }
             Text("치환 규칙", fontSize = 18.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
         }
 

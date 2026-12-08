@@ -30,20 +30,29 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Category
+import androidx.compose.material.icons.filled.FindReplace
+import androidx.compose.material.icons.filled.SubtitlesOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.Checkbox
@@ -181,27 +190,20 @@ fun AppRoot() {
     }
 }
 
+private enum class MainTab { Genre, Artist, Home, Rules, Missing }
+
 @Composable
 fun LibraryScreen() {
     val ctx = LocalContext.current
     var includeMusic by remember { mutableStateOf(Prefs.includeMusic(ctx)) }
     var groupSubfolders by remember { mutableStateOf(Prefs.groupSubfolders(ctx)) }
     var rjUrl by remember { mutableStateOf(Prefs.rjUrl(ctx)) }
-    var showRules by remember { mutableStateOf(false) }
     var albums by remember { mutableStateOf<List<Album>>(emptyList()) }
     var query by remember { mutableStateOf("") }
     var loadMs by remember { mutableStateOf(-1L) }
     var manualScanning by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
-    var showFolderDedup by remember { mutableStateOf(false) }
-    var showAlbumArtistBrowse by remember { mutableStateOf(false) }
-    var showMoveAaToGenre by remember { mutableStateOf(false) }
-    var moveAaBusy by remember { mutableStateOf(false) }
-    var moveAaMsg by remember { mutableStateOf<String?>(null) }
-    var dedupProps by remember { mutableStateOf<List<FolderNameDedup.Proposal>>(emptyList()) }
-    var dedupChecked by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var dedupBusy by remember { mutableStateOf(false) }
-    var dedupMsg by remember { mutableStateOf<String?>(null) }
+    var mainTab by remember { mutableStateOf(MainTab.Home) }
     var manualTick by remember { mutableIntStateOf(0) }
     var openKey by remember { mutableStateOf<String?>(null) }   // 상세 화면으로 열린 앨범
     val gridState = rememberLazyGridState()
@@ -255,84 +257,149 @@ fun LibraryScreen() {
     val newLimit = System.currentTimeMillis() / 1000 - 3 * 24 * 3600
     val newSeenTick = NewSeen.tick.intValue   // 수정 후 NEW가 바로 사라지도록 읽어 둠
 
+
     Column(modifier = Modifier.fillMaxSize()) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            OutlinedTextField(
-                value = query,
-                onValueChange = { query = it },
-                modifier = Modifier.weight(1f),
-                singleLine = true,
-                placeholder = { Text("앨범명 검색") },
-                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                trailingIcon = {
-                    if (query.isNotEmpty()) {
-                        IconButton(onClick = { query = "" }) {
-                            Icon(Icons.Default.Close, contentDescription = "지우기")
+        // 탭 본문
+        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            when (mainTab) {
+                MainTab.Home -> {
+                    Column(Modifier.fillMaxSize()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedTextField(
+                                value = query,
+                                onValueChange = { query = it },
+                                modifier = Modifier.weight(1f),
+                                singleLine = true,
+                                placeholder = { Text("앨범명 검색") },
+                                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                                trailingIcon = {
+                                    if (query.isNotEmpty()) {
+                                        IconButton(onClick = { query = "" }) {
+                                            Icon(Icons.Default.Close, contentDescription = "지우기")
+                                        }
+                                    }
+                                },
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search)
+                            )
+                            IconButton(onClick = { if (!manualScanning) manualTick++ }) {
+                                if (manualScanning) {
+                                    CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                                } else {
+                                    Icon(Icons.Default.Refresh, contentDescription = "새로고침")
+                                }
+                            }
+                            IconButton(onClick = { showSettings = true }) {
+                                Icon(Icons.Default.Settings, contentDescription = "설정")
+                            }
+                        }
+                        val appVersion = remember {
+                            try {
+                                ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName ?: "?"
+                            } catch (e: Exception) {
+                                "?"
+                            }
+                        }
+                        val status = buildString {
+                            append("앨범 ${filtered.size}개")
+                            if (query.isNotBlank()) append(" (전체 ${albums.size}개 중)")
+                            if (loadMs >= 0) append(" · 목록 로딩 ${loadMs}ms")
+                            append(" · ")
+                            append(folders.joinToString("+"))
+                            append(" · v")
+                            append(appVersion)
+                        }
+                        Text(
+                            status,
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                        )
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            LazyVerticalGrid(
+                                state = gridState,
+                                columns = GridCells.Adaptive(150.dp),
+                                modifier = Modifier.fillMaxSize(),
+                                contentPadding = PaddingValues(start = 12.dp, top = 12.dp, end = 32.dp, bottom = 12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(14.dp)
+                            ) {
+                                items(filtered, key = { it.key }) { album ->
+                                    AlbumCard(
+                                        album,
+                                        isNew = newSeenTick >= 0 &&
+                                            album.addedAt >= newLimit &&
+                                            album.addedAt > NewSeen.seenAt(ctx, album.key)
+                                    ) {
+                                        openKey = album.key
+                                    }
+                                }
+                            }
+                            FastScrollbar(gridState, Modifier.align(Alignment.CenterEnd))
                         }
                     }
-                },
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search)
+                }
+                MainTab.Artist -> {
+                    AlbumArtistBrowseScreen(
+                        folders = folders,
+                        albums = albums,
+                        onOpenAlbum = { openKey = it.key },
+                        onDone = { manualTick++ }
+                    )
+                }
+                MainTab.Genre -> {
+                    GenreBrowseScreen(
+                        folders = folders,
+                        albums = albums,
+                        onOpenAlbum = { openKey = it.key },
+                        onDone = { manualTick++ }
+                    )
+                }
+                MainTab.Rules -> {
+                    TagRulesScreen()
+                }
+                MainTab.Missing -> {
+                    MissingSubtitlesScreen(
+                        albums = albums,
+                        onOpenAlbum = { openKey = it.key }
+                    )
+                }
+            }
+        }
+
+        NavigationBar {
+            NavigationBarItem(
+                selected = mainTab == MainTab.Genre,
+                onClick = { mainTab = MainTab.Genre },
+                icon = { Icon(Icons.Default.Category, contentDescription = "장르") },
+                label = { Text("장르", fontSize = 11.sp) }
             )
-            IconButton(onClick = { if (!manualScanning) manualTick++ }) {
-                if (manualScanning) {
-                    CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                } else {
-                    Icon(Icons.Default.Refresh, contentDescription = "새로고침")
-                }
-            }
-            IconButton(onClick = { showSettings = true }) {
-                Icon(Icons.Default.Settings, contentDescription = "설정")
-            }
-        }
-
-        // 지금 설치된 앱의 버전 (새 빌드가 제대로 설치됐는지 확인용)
-        val appVersion = remember {
-            try {
-                ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName ?: "?"
-            } catch (e: Exception) {
-                "?"
-            }
-        }
-        val status = buildString {
-            append("앨범 ${filtered.size}개")
-            if (query.isNotBlank()) append(" (전체 ${albums.size}개 중)")
-            if (loadMs >= 0) append(" · 목록 로딩 ${loadMs}ms")
-            append(" · ")
-            append(folders.joinToString("+"))
-            append(" · v")
-            append(appVersion)
-        }
-        Text(
-            status,
-            fontSize = 12.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
-        )
-
-        Box(modifier = Modifier.fillMaxSize()) {
-            LazyVerticalGrid(
-                state = gridState,
-                columns = GridCells.Adaptive(150.dp),
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 12.dp, top = 12.dp, end = 32.dp, bottom = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
-            ) {
-                items(filtered, key = { it.key }) { album ->
-                    AlbumCard(
-                        album,
-                        isNew = newSeenTick >= 0 &&
-                            album.addedAt >= newLimit &&
-                            album.addedAt > NewSeen.seenAt(ctx, album.key)
-                    ) {
-                        openKey = album.key
-                    }
-                }
-            }
-            FastScrollbar(gridState, Modifier.align(Alignment.CenterEnd))
+            NavigationBarItem(
+                selected = mainTab == MainTab.Artist,
+                onClick = { mainTab = MainTab.Artist },
+                icon = { Icon(Icons.Default.Person, contentDescription = "아티스트") },
+                label = { Text("아티스트", fontSize = 11.sp) }
+            )
+            NavigationBarItem(
+                selected = mainTab == MainTab.Home,
+                onClick = { mainTab = MainTab.Home },
+                icon = { Icon(Icons.Default.Home, contentDescription = "홈") },
+                label = { Text("홈", fontSize = 11.sp) }
+            )
+            NavigationBarItem(
+                selected = mainTab == MainTab.Rules,
+                onClick = { mainTab = MainTab.Rules },
+                icon = { Icon(Icons.Default.FindReplace, contentDescription = "치환") },
+                label = { Text("치환", fontSize = 11.sp) }
+            )
+            NavigationBarItem(
+                selected = mainTab == MainTab.Missing,
+                onClick = { mainTab = MainTab.Missing },
+                icon = { Icon(Icons.Default.SubtitlesOff, contentDescription = "미번역") },
+                label = { Text("미번역", fontSize = 11.sp) }
+            )
         }
     }
 
@@ -345,7 +412,6 @@ fun LibraryScreen() {
             title = { Text("설정") },
             text = {
                 Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                    // --- 폴더 ---
                     Text("폴더", fontSize = 13.sp, color = MaterialTheme.colorScheme.primary)
                     Text("Download 폴더는 항상 탐색해요.", fontSize = 14.sp, modifier = Modifier.padding(top = 6.dp))
                     Row(
@@ -379,7 +445,6 @@ fun LibraryScreen() {
 
                     HorizontalDivider(modifier = Modifier.padding(vertical = 16.dp))
 
-                    // --- RJ 검색 ---
                     Text("RJ 검색", fontSize = 13.sp, color = MaterialTheme.colorScheme.primary)
                     Text(
                         "앨범 수정 화면에서 폴더명의 RJ 번호로 검색할 주소예요. " +
@@ -410,237 +475,72 @@ fun LibraryScreen() {
                             modifier = Modifier.padding(top = 4.dp)
                         )
                     }
-
-                    HorizontalDivider(modifier = Modifier.padding(vertical = 16.dp))
-
-                    // --- 정리 · 일괄 ---
-                    Text("정리 · 일괄", fontSize = 13.sp, color = MaterialTheme.colorScheme.primary)
-                    Text(
-                        "Music 폴더 바로 아래 이름에서, 끝 RJ번호는 빼고 제목만 보고, 같은 문장이 연속으로 두 번 붙은 경우만 줄여요. 짧은 음절 반복·떨어진 같은 단어는 안 건드리고 RJ는 그대로 둡니다.",
-                        fontSize = 13.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 6.dp)
-                    )
-                    TextButton(
-                        onClick = {
-                            showSettings = false
-                            dedupMsg = null
-                            dedupBusy = true
-                            // scan on UI thread via coroutine - use blocking IO through rememberCoroutineScope outside; use simple thread
-                            Thread {
-                                val list = FolderNameDedup.scanMusic(ctx)
-                                android.os.Handler(android.os.Looper.getMainLooper()).post {
-                                    dedupProps = list
-                                    dedupChecked = list.map { it.from }.toSet()
-                                    dedupBusy = false
-                                    showFolderDedup = true
-                                    if (list.isEmpty()) dedupMsg = "고칠 폴더명이 없어요"
-                                }
-                            }.start()
-                        },
-                        modifier = Modifier.padding(top = 4.dp)
-                    ) { Text("폴더명 중복 정리") }
-                    Text(
-                        "앨범 아티스트 이름으로 묶어서 보고, 이름을 바꾸면 해당 곡 전부 태그를 고쳐요.",
-                        fontSize = 13.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 12.dp)
-                    )
-                    TextButton(
-                        onClick = {
-                            showSettings = false
-                            showAlbumArtistBrowse = true
-                        },
-                        modifier = Modifier.padding(top = 4.dp)
-                    ) { Text("앨범 아티스트별 보기") }
-                    Text(
-                        "앨범 아티스트 태그 내용을 장르 태그로 한 번에 옮깁니다. 장르는 덮어쓰고, 앨범 아티스트는 비웁니다. mp3만 적용됩니다.",
-                        fontSize = 13.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 12.dp)
-                    )
-                    TextButton(
-                        onClick = {
-                            showSettings = false
-                            moveAaMsg = null
-                            showMoveAaToGenre = true
-                        },
-                        modifier = Modifier.padding(top = 4.dp)
-                    ) { Text("앨범 아티스트 → 장르로 이동") }
-
-                    HorizontalDivider(modifier = Modifier.padding(vertical = 16.dp))
-
-                    // --- 치환 규칙 ---
-                    Text("치환 규칙", fontSize = 13.sp, color = MaterialTheme.colorScheme.primary)
-                    Text(
-                        "저장할 때 입력한 값에서 틀리게 번역된 말 등을 자동으로 바꿔요. 바뀐 내용은 알림으로 알려 줘요.",
-                        fontSize = 13.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 6.dp)
-                    )
-                    TextButton(
-                        onClick = {
-                            showSettings = false
-                            showRules = true
-                        },
-                        modifier = Modifier.padding(top = 4.dp)
-                    ) { Text("규칙 관리") }
                 }
             },
             confirmButton = { TextButton(onClick = { showSettings = false }) { Text("닫기") } }
         )
     }
 
-    
-    if (showAlbumArtistBrowse) {
-        Surface(Modifier.fillMaxSize()) {
-            AlbumArtistBrowseScreen(
-                folders = folders,
-                onClose = { showAlbumArtistBrowse = false },
-                onDone = { manualTick++ }
-            )
-        }
-    }
-
-    if (showMoveAaToGenre) {
-        AlertDialog(
-            onDismissRequest = { if (!moveAaBusy) showMoveAaToGenre = false },
-            title = { Text("앨범 아티스트 → 장르 이동") },
-            text = {
-                Column {
-                    Text(
-                        "선택한 폴더(${folders.joinToString(", ")}) 안 곡에서 " +
-                            "앨범 아티스트 값을 장르로 옮기고, 앨범 아티스트는 비웁니다. " +
-                            "이미 있는 장르는 덮어씁니다. mp3만 처리합니다.",
-                        fontSize = 13.sp
-                    )
-                    moveAaMsg?.let {
-                        Text(
-                            it,
-                            fontSize = 13.sp,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.padding(top = 12.dp)
-                        )
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    enabled = !moveAaBusy,
-                    onClick = {
-                        if (moveAaMsg != null) {
-                            showMoveAaToGenre = false
-                            return@TextButton
-                        }
-                        moveAaBusy = true
-                        Thread {
-                            val result = moveAlbumArtistToGenre(ctx, folders)
-                            android.os.Handler(android.os.Looper.getMainLooper()).post {
-                                moveAaBusy = false
-                                moveAaMsg = result
-                                manualTick++
-                            }
-                        }.start()
-                    }
-                ) {
-                    Text(
-                        when {
-                            moveAaBusy -> "적용 중…"
-                            moveAaMsg != null -> "닫기"
-                            else -> "실행"
-                        }
-                    )
-                }
-            },
-            dismissButton = {
-                if (moveAaMsg == null) {
-                    TextButton(enabled = !moveAaBusy, onClick = { showMoveAaToGenre = false }) {
-                        Text("취소")
-                    }
-                }
-            }
-        )
-    }
-
-    if (showFolderDedup) {
-        AlertDialog(
-            onDismissRequest = { if (!dedupBusy) showFolderDedup = false },
-            title = { Text("폴더명 중복 정리") },
-            text = {
-                Column {
-                    Text(
-                        "같은 문장이 토씨 하나 안 틀리고 연속으로 두 번 들어간 폴더만 보여 줘요. 적용할 항목을 고르세요.",
-                        fontSize = 13.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Row(modifier = Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TextButton(onClick = { dedupChecked = dedupProps.map { it.from }.toSet() }) { Text("모두 선택") }
-                        TextButton(onClick = { dedupChecked = emptySet() }) { Text("모두 해제") }
-                    }
-                    if (dedupProps.isEmpty()) {
-                        Text(dedupMsg ?: "항목 없음", modifier = Modifier.padding(top = 12.dp))
-                    } else {
-                        // 설정 다이얼로그 안이라 높이 제한
-                        Column(modifier = Modifier.fillMaxWidth().padding(top = 8.dp).heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
-                            dedupProps.forEach { p ->
-                                Row(
-                                    Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Checkbox(
-                                        checked = p.from in dedupChecked,
-                                        onCheckedChange = { on ->
-                                            dedupChecked = if (on) dedupChecked + p.from else dedupChecked - p.from
-                                        }
-                                    )
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(p.from, fontSize = 13.sp)
-                                        Text("→ ${p.to}", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    dedupMsg?.let {
-                        if (dedupProps.isNotEmpty()) Text(it, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    enabled = !dedupBusy && dedupChecked.isNotEmpty(),
-                    onClick = {
-                        dedupBusy = true
-                        val chosen = dedupProps.filter { it.from in dedupChecked }
-                        Thread {
-                            val (ok, errs) = FolderNameDedup.apply(ctx, chosen)
-                            android.os.Handler(android.os.Looper.getMainLooper()).post {
-                                dedupBusy = false
-                                dedupMsg = "${ok}개 변경" + (if (errs.isNotEmpty()) " · 실패 ${errs.size}" else "")
-                                if (ok > 0) {
-                                    showFolderDedup = false
-                                    manualTick++
-                                }
-                            }
-                        }.start()
-                    }
-                ) { Text(if (dedupBusy) "적용 중…" else "적용") }
-            },
-            dismissButton = {
-                TextButton(enabled = !dedupBusy, onClick = { showFolderDedup = false }) { Text("닫기") }
-            }
-        )
-    }
-
-if (showRules) {
-        TagRulesDialog(onClose = { showRules = false })
-    }
-
-    // 앨범 상세 화면: 목록 위에 덮어서 표시 (닫으면 목록의 스크롤 위치/검색어가 그대로 남음)
+    // 앨범 상세 화면: 목록 위에 덮어서 표시
     val open = openKey?.let { k -> albums.find { it.key == k } }
     if (open != null) {
         BackHandler { openKey = null }
         AlbumDetailScreen(open, onBack = { openKey = null })
+    }
+}
+
+/** LazyColumn용 빠른 스크롤바 */
+@Composable
+fun FastListScrollbar(state: LazyListState, modifier: Modifier = Modifier) {
+    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    var trackH by remember { mutableIntStateOf(0) }
+    var dragging by remember { mutableStateOf(false) }
+    var dragFraction by remember { mutableFloatStateOf(0f) }
+
+    val thumbH = with(density) { 56.dp.toPx() }
+    val total = state.layoutInfo.totalItemsCount
+    val visible = state.layoutInfo.visibleItemsInfo.size
+    val maxFirst = max(1, total - visible)
+    val natural = (state.firstVisibleItemIndex.toFloat() / maxFirst).coerceIn(0f, 1f)
+    val fraction = if (dragging) dragFraction else natural
+    val travel = (trackH - thumbH).coerceAtLeast(1f)
+    val active = dragging || state.isScrollInProgress
+    val alpha by animateFloatAsState(if (active) 0.95f else 0.35f, label = "listScrollbarAlpha")
+    val show = total > visible && total > 0
+
+    if (show) {
+        Box(
+            modifier = modifier
+                .fillMaxHeight()
+                .width(28.dp)
+                .onSizeChanged { trackH = it.height }
+                .pointerInput(total, visible, trackH) {
+                    fun move(y: Float) {
+                        val f = ((y - thumbH / 2f) / travel).coerceIn(0f, 1f)
+                        dragFraction = f
+                        scope.launch { state.scrollToItem((f * maxFirst).roundToInt()) }
+                    }
+                    detectVerticalDragGestures(
+                        onDragStart = { off -> dragging = true; move(off.y) },
+                        onDragEnd = { dragging = false },
+                        onDragCancel = { dragging = false },
+                        onVerticalDrag = { change, _ -> change.consume(); move(change.position.y) }
+                    )
+                }
+        ) {
+            val y = (fraction * travel).roundToInt()
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .offset { IntOffset(0, y) }
+                    .padding(end = 4.dp)
+                    .width(8.dp)
+                    .size(width = 8.dp, height = 56.dp)
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(MaterialTheme.colorScheme.onSurface.copy(alpha = alpha))
+            )
+        }
     }
 }
 
