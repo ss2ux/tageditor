@@ -6,20 +6,25 @@ import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -57,10 +62,11 @@ object RjSearch {
     }
 }
 
-/** 수정 화면의 앨범아트 아래에 들어가는 RJ 검색 줄 */
+/** 수정 화면의 앨범아트 아래에 들어가는 RJ 검색 줄 (앨범아트 유무와 무관하게 표시) */
 @Composable
 fun RjSearchRow(rj: String?, template: String) {
     val ctx = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     Column(
         modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally
@@ -73,17 +79,35 @@ fun RjSearchRow(rj: String?, template: String) {
                 textAlign = TextAlign.Center,
                 modifier = Modifier.padding(top = 4.dp)
             )
-            template.isBlank() || !RjSearch.hasPlaceholder(template) -> Text(
-                "$rj · 목록 화면의 설정(톱니)에서 검색 주소를 등록하면 바로 검색할 수 있어요",
-                fontSize = 12.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.padding(top = 4.dp)
-            )
-            else -> OutlinedButton(onClick = { RjSearch.open(ctx, template, rj) }) {
-                Icon(Icons.Default.Search, contentDescription = null)
-                Spacer(Modifier.width(6.dp))
-                Text("$rj 검색하기")
+            template.isBlank() || !RjSearch.hasPlaceholder(template) -> {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "$rj · 설정(톱니)에서 검색 주소를 등록하면 바로 검색할 수 있어요",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.weight(1f, fill = false).padding(top = 4.dp)
+                    )
+                    IconButton(onClick = {
+                        clipboard.setText(AnnotatedString(rj))
+                        Toast.makeText(ctx, "$rj 복사했어요", Toast.LENGTH_SHORT).show()
+                    }) {
+                        Icon(Icons.Default.ContentCopy, contentDescription = "RJ 복사")
+                    }
+                }
+            }
+            else -> Row(verticalAlignment = Alignment.CenterVertically) {
+                OutlinedButton(onClick = { RjSearch.open(ctx, template, rj) }) {
+                    Icon(Icons.Default.Search, contentDescription = null)
+                    Spacer(Modifier.width(6.dp))
+                    Text("$rj 검색하기")
+                }
+                IconButton(onClick = {
+                    clipboard.setText(AnnotatedString(rj))
+                    Toast.makeText(ctx, "$rj 복사했어요", Toast.LENGTH_SHORT).show()
+                }) {
+                    Icon(Icons.Default.ContentCopy, contentDescription = "RJ 복사")
+                }
             }
         }
     }

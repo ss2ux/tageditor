@@ -123,6 +123,13 @@ object Prefs {
     /** RJ 검색 주소 (RJ 번호가 들어갈 자리를 "RJ값" 이라고 적은 주소) */
     fun rjUrl(c: Context): String = sp(c).getString("rjUrl", "") ?: ""
     fun setRjUrl(c: Context, v: String) = sp(c).edit().putString("rjUrl", v).apply()
+
+    /**
+     * 수정 화면 실시간 치환(기본 ON).
+     * ON이면 불러올 때부터 치환 규칙을 미리 적용해 보여주고, OFF면 원문 복구.
+     */
+    fun liveReplace(c: Context) = sp(c).getBoolean("liveReplace", true)
+    fun setLiveReplace(c: Context, v: Boolean) = sp(c).edit().putBoolean("liveReplace", v).apply()
 }
 
 /**
@@ -474,6 +481,30 @@ fun LibraryScreen() {
                             color = MaterialTheme.colorScheme.error,
                             modifier = Modifier.padding(top = 4.dp)
                         )
+                    }
+
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 16.dp))
+
+                    Text("치환", fontSize = 13.sp, color = MaterialTheme.colorScheme.primary)
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text("수정 화면 실시간 치환")
+                            Text(
+                                "켜 두면 앨범/트랙 수정 화면을 열 때부터 치환 규칙을 미리 적용해 보여 줘요. " +
+                                    "화면 우측 위 스위치로도 끄고 켤 수 있어요.",
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(top = 2.dp)
+                            )
+                        }
+                        var liveReplacePref by remember { mutableStateOf(Prefs.liveReplace(ctx)) }
+                        Switch(checked = liveReplacePref, onCheckedChange = {
+                            liveReplacePref = it
+                            Prefs.setLiveReplace(ctx, it)
+                        })
                     }
                 }
             },

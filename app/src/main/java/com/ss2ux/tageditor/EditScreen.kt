@@ -49,6 +49,7 @@ import androidx.compose.material3.InputChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -274,6 +275,9 @@ fun EditScreen(
     val title = titleTv.text
     val titleFocus = remember { FocusRequester() }
     var titleRect by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
+    // 앨범명도 DeepL/Google 번역 메뉴 사용 (트랙명과 동일 툴바)
+    var albumTv by remember { mutableStateOf(TextFieldValue(iAlbum, TextRange(0, iAlbum.length))) }
+    val albumText = albumTv.text
     val view = LocalView.current
     val toolbar = remember(view) { TranslateTextToolbar(view) }
     val clipboard = LocalClipboardManager.current
@@ -296,30 +300,33 @@ fun EditScreen(
         }
     }
 
-    fun applyTitleTranslation(out: String, r: TextRange): Boolean {
+    // 번역 대상: title | album
+    var translateField by remember { mutableStateOf("title") }
+
+    fun applyFieldTranslation(out: String, r: TextRange): Boolean {
         if (out.isBlank()) return false
-        val t = titleTv
+        val t = if (translateField == "album") albumTv else titleTv
         val a = r.min.coerceIn(0, t.text.length)
         val b = r.max.coerceIn(a, t.text.length)
         val rep = out.replace('\n', ' ')
-        titleTv = TextFieldValue(t.text.substring(0, a) + rep + t.text.substring(b), TextRange(a + rep.length))
+        val next = TextFieldValue(t.text.substring(0, a) + rep + t.text.substring(b), TextRange(a + rep.length))
+        if (translateField == "album") albumTv = next else titleTv = next
         return true
     }
 
-    fun tryApplyTitleTranslation(processText: String?) {
+    fun tryApplyFieldTranslation(processText: String?) {
         val r = translateRange ?: return
         val src = translateSource
         val snap = clipboardAtLaunch
         val fromResult = processText?.takeIf { it.isNotBlank() }
         val fromClip = readClipboardSys()
         // 클립보드는 (1) 원문과 다르고 (2) 번역 시작 전 클립보드와도 다를 때만 사용
-        // → 예전에 복사해 둔 글이 잘못 들어가지 않음. 복사 없이 나오면 아무것도 안 함.
         val out = when {
             !fromResult.isNullOrBlank() -> fromResult
             !fromClip.isNullOrBlank() && fromClip != src && fromClip != snap -> fromClip
             else -> null
         }
-        if (out != null && applyTitleTranslation(out, r)) {
+        if (out != null && applyFieldTranslation(out, r)) {
             Toast.makeText(ctx, "번역문을 반영했어요", Toast.LENGTH_SHORT).show()
             translateRange = null
             translateSource = null
@@ -331,13 +338,13 @@ fun EditScreen(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
         val out = result.data?.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)?.toString()
-        tryApplyTitleTranslation(out)
-        if (translateRange != null) tryApplyTitleTranslation(null)
+        tryApplyFieldTranslation(out)
+        if (translateRange != null) tryApplyFieldTranslation(null)
     }
 
     fun startTranslate(engine: String) {
-        val t = titleTv
-        // 선택한 글자가 없으면 트랙명 전체를 번역
+        val t = if (translateField == "album") albumTv else titleTv
+        // 선택한 글자가 없으면 칸 전체 번역
         val sel = if (t.selection.collapsed) TextRange(0, t.text.length) else t.selection
         val src = t.text.substring(sel.min, sel.max)
         if (src.isBlank()) {
@@ -410,7 +417,7 @@ fun EditScreen(
         toolbar.onTranslateGoogle = { startTranslate("google") }
     }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
-        if (translateRange != null) tryApplyTitleTranslation(null)
+        if (translateRange != null) tryApplyFieldTranslation(null)
     }
     LaunchedEffect(Unit) {
         if (trackMode) {
@@ -459,12 +466,53 @@ fun EditScreen(
         onDispose { toolbar.hide() }
     }
     var trackNoText by remember { mutableStateOf(iTrackNo) }
-    var albumText by remember { mutableStateOf(iAlbum) }
     var artistText by remember { mutableStateOf(ArtistCleaner.clean(iArtist.ifBlank { autoArtist })) }
     var albumArtistText by remember { mutableStateOf((iAlbumArtist.ifBlank { autoAlbumArtist }).trim()) }
     // 장르: 예전 앨범 아티스트처럼 다중(·) + 추천
     var genreText by remember { mutableStateOf(ArtistCleaner.cleanAlbumArtist(iGenre)) }
     var yearDigits by remember { mutableStateOf(iYear.ifBlank { autoYear }) }
+
+    // 실시간 치환: 설정 기본값으로 시작. ON이면 원문에 규칙을 미리 적용, OFF면 원문 복구
+    val origTitle = startTitle
+    val origAlbum = iAlbum
+    val origArtist = ArtistCleaner.clean(iArtist.ifBlank { autoArtist })
+    val origAlbumArtist = (iAlbumArtist.ifBlank { autoAlbumArtist }).trim()
+    val origGenre = ArtistCleaner.cleanAlbumArtist(iGenre)
+    var liveReplaceOn by remember { mutableStateOf(Prefs.liveReplace(ctx)) }
+
+    fun ruleEngineNow() = TagRuleEngine(
+        TagRules.load(ctx).filter { it.enabled },
+        TagRules.fixJosa(ctx),
+        TagRules.protect(ctx)
+    )
+
+    fun applyLiveReplace(on: Boolean) {
+        liveReplaceOn = on
+        if (on) {
+            val e = ruleEngineNow()
+            if (trackMode) {
+                val t = e.clean(origTitle)
+                titleTv = TextFieldValue(t, TextRange(0, t.length))
+            }
+            val a = e.clean(origAlbum)
+            albumTv = TextFieldValue(a, TextRange(0, a.length))
+            artistText = ArtistCleaner.clean(e.clean(origArtist))
+            albumArtistText = ArtistCleaner.cleanAlbumArtist(e.clean(origAlbumArtist))
+            genreText = ArtistCleaner.cleanAlbumArtist(e.clean(origGenre))
+        } else {
+            if (trackMode) {
+                titleTv = TextFieldValue(origTitle, TextRange(0, origTitle.length))
+            }
+            albumTv = TextFieldValue(origAlbum, TextRange(0, origAlbum.length))
+            artistText = origArtist
+            albumArtistText = origAlbumArtist
+            genreText = origGenre
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        if (liveReplaceOn) applyLiveReplace(true)
+    }
 
     var newArt by remember { mutableStateOf<NewArt?>(null) }
     var artBusy by remember { mutableStateOf(false) }
@@ -550,6 +598,12 @@ fun EditScreen(
                     fontSize = 18.sp,
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.weight(1f)
+                )
+                Text("치환", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Switch(
+                    checked = liveReplaceOn,
+                    onCheckedChange = { applyLiveReplace(it) },
+                    modifier = Modifier.padding(end = 4.dp)
                 )
                 TextButton(
                     enabled = canSave,
@@ -643,16 +697,6 @@ fun EditScreen(
                         textAlign = TextAlign.Center,
                         modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
                     )
-                } else {
-                    // 앨범아트를 아직 안 골랐을 때: 폴더명의 RJ 번호로 검색하는 줄
-                    val rj = remember(album) {
-                        val p = album.path.trimEnd('/')
-                        if ('/' !in p) null else RjSearch.extract(p.substringAfterLast('/'))
-                    }
-                    val rjUrl = remember { Prefs.rjUrl(ctx) }
-                    RjSearchRow(rj, rjUrl)
-                }
-                if (na != null) {
                     Row(modifier = Modifier.align(Alignment.CenterHorizontally)) {
                         TextButton(onClick = {
                             val sb = srcBitmap
@@ -669,6 +713,13 @@ fun EditScreen(
                         }) { Text("선택 취소") }
                     }
                 }
+                // 앨범아트 유무와 관계없이 RJ 검색/복사 표시
+                val rj = remember(album) {
+                    val pp = album.path.trimEnd('/')
+                    if ('/' !in pp) null else RjSearch.extract(pp.substringAfterLast('/'))
+                }
+                val rjUrl = remember { Prefs.rjUrl(ctx) }
+                RjSearchRow(rj, rjUrl)
 
                 // 입력칸
                 if (trackMode) {
@@ -711,6 +762,7 @@ fun EditScreen(
                             .padding(top = 12.dp)
                             .onGloballyPositioned { titleRect = it.boundsInRoot() }
                             .focusRequester(titleFocus)
+                            .onFocusChanged { f -> if (f.isFocused) translateField = "title" }
                     )
                     }
                     if (fileTitle.isNotBlank() && title.trim() != fileTitle) {
@@ -729,10 +781,28 @@ fun EditScreen(
                     )
                 }
                 JpHint(albumText)
-                EditField("앨범", albumText, { albumText = it }, mAlbum)
+                CompositionLocalProvider(LocalTextToolbar provides toolbar) {
+                    OutlinedTextField(
+                        value = albumTv,
+                        onValueChange = {
+                            if (it.text != albumTv.text) toolbar.hide()
+                            albumTv = it
+                            translateField = "album"
+                        },
+                        label = { Text("앨범") },
+                        placeholder = { if (mAlbum) Text("여러 값 · 그대로 두면 변경 안 함") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 12.dp)
+                            .onFocusChanged { f -> if (f.isFocused) translateField = "album" }
+                    )
+                }
                 if (!trackMode && folderName.isNotBlank() && albumText != folderName) {
                     TextButton(
-                        onClick = { albumText = folderName },
+                        onClick = {
+                            albumTv = TextFieldValue(folderName, TextRange(0, folderName.length))
+                        },
                         modifier = Modifier.align(Alignment.End)
                     ) { Text("폴더명으로: $folderName", maxLines = 1, overflow = TextOverflow.Ellipsis) }
                 }
@@ -744,7 +814,7 @@ fun EditScreen(
                             if (clip.isEmpty()) {
                                 Toast.makeText(ctx, "클립보드가 비어 있어요", Toast.LENGTH_SHORT).show()
                             } else {
-                                albumText = clip
+                                albumTv = TextFieldValue(clip, TextRange(clip.length))
                             }
                         },
                         modifier = Modifier.align(Alignment.End)
