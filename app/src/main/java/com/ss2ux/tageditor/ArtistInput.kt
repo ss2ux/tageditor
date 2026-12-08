@@ -189,7 +189,7 @@ fun MultiNameField(
         val initial = if (multi) "" else value
         mutableStateOf(TextFieldValue(initial, TextRange(initial.length)))
     }
-    val draft get() = draftTfv.text
+    val draft = draftTfv.text
 
     fun setDraft(text: String, cursorAtEnd: Boolean = true) {
         val pos = if (cursorAtEnd) text.length else draftTfv.selection.end.coerceIn(0, text.length)
@@ -204,7 +204,7 @@ fun MultiNameField(
                 chips = parts
                 setDraft("")
             }
-        } else if (chips.isEmpty() && value != draft) {
+        } else if (chips.isEmpty() && value != draftTfv.text) {
             setDraft(value)
         }
     }
