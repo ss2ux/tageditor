@@ -263,7 +263,9 @@ object TagRules {
     }
 
     /**
-     * 저장할 값(트랙명/앨범/아티스트/앨범 아티스트/장르)에 규칙을 적용한다.
+     * 저장할 값에 규칙을 적용한다.
+     * 적용 대상: 트랙명 / 앨범 / 장르
+     * **아티스트 · 앨범 아티스트는 치환하지 않는다** (이름 보존).
      * 돌려주는 것: (바뀐 요청, 바뀐 내용 설명 목록). 바뀐 게 없으면 목록이 비어 있다.
      */
     fun applyTo(ctx: Context, req: EditRequest): Pair<EditRequest, List<String>> {
@@ -280,10 +282,9 @@ object TagRules {
         val out = req.copy(
             title = conv("트랙명", req.title),
             album = conv("앨범", req.album),
-            // 아티스트 계열은 치환 후에도 "성우" 역할 단어를 넣지 않는다
-            artist = conv("아티스트", req.artist)?.let { ArtistCleaner.clean(it) },
-            // 앨범 아티스트는 " · " 구분 — clean() 쓰면 공백·중점이 " / " 로 깨짐
-            albumArtist = conv("앨범 아티스트", req.albumArtist)?.let { ArtistCleaner.cleanAlbumArtist(it) },
+            // 아티스트 / 앨범 아티스트: 치환 규칙 적용 안 함
+            artist = req.artist,
+            albumArtist = req.albumArtist,
             genre = conv("장르", req.genre)
         )
         return out to changes

@@ -500,8 +500,9 @@ fun EditScreen(
             }
             val a = e.clean(origAlbum)
             albumTv = TextFieldValue(a, TextRange(0, a.length))
-            artistText = ArtistCleaner.clean(e.clean(origArtist))
-            albumArtistText = ArtistCleaner.cleanAlbumArtist(e.clean(origAlbumArtist))
+            // 아티스트 / 앨범 아티스트는 치환 대상 아님 (원문 유지)
+            artistText = origArtist
+            albumArtistText = origAlbumArtist
             genreText = ArtistCleaner.cleanAlbumArtist(e.clean(origGenre))
         } else {
             if (trackMode) {
@@ -620,8 +621,9 @@ fun EditScreen(
                                 title = if (trackMode && (cTitle || rulesWouldChange)) NameCleaner.clean(title) else null,
                                 trackNo = if (cTrackNo) (trackNoText.toIntOrNull() ?: -1) else null,
                                 album = if (cAlbum || rulesWouldChange) NameCleaner.clean(albumText) else null,
-                                artist = if (cArtist || rulesWouldChange) artistFinal else null,
-                                albumArtist = if (cAlbumArtist || rulesWouldChange) albumArtistFinal else null,
+                                // 아티스트/앨범 아티스트는 치환 대상 아님 → 값이 바뀐 경우만 저장
+                                artist = if (cArtist) artistFinal else null,
+                                albumArtist = if (cAlbumArtist) albumArtistFinal else null,
                                 year = if (cYear) formatYear(yearDigits) else null,
                                 // 장르가 바뀐 경우에만 전달. 빈 문자열이면 프레임 삭제, null 이면 손대지 않음
                                 genre = if (cGenre || (rulesWouldChange && genreFinal.isNotEmpty())) {
