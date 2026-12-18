@@ -69,7 +69,7 @@ class CoverStore private constructor(ctx: Context) {
 
     /**
      * 저장된 대표가 목록에 있으면 그것.
-     * 없거나 미정이면 **최근 추가** 앨범을 대표로 잡고 저장.
+     * 없거나 미정이면 최근 추가 앨범을 대표로 잡고 저장.
      */
     fun pick(groupKey: String, albums: List<Album>): Album? {
         if (albums.isEmpty()) return null
@@ -84,16 +84,64 @@ class CoverStore private constructor(ctx: Context) {
     }
 
     companion object {
-        @Volatile private var instance: CoverStore? = null
-        fun get(ctx: Context): CoverStore =
-            instance ?: synchronized(this) {
+        @Volatile
+        private var instance: CoverStore? = null
+
+        fun get(ctx: Context): CoverStore {
+            return instance ?: synchronized(this) {
                 instance ?: CoverStore(ctx.applicationContext).also { instance = it }
             }
+        }
     }
 }
 
 @Composable
 fun rememberCoverStore(): CoverStore = CoverStore.get(LocalContext.current)
+
+@Composable
+private fun CoverThumb(album: Album, selected: Boolean) {
+    val ctx = LocalContext.current
+    var bmp by remember(album.key) { mutableStateOf(ThumbCache.peek(album.key)) }
+    LaunchedEffect(album.key) {
+        if (bmp == null) bmp = ThumbCache.load(ctx, album)
+    }
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .aspectRatio(1f)
+            .clip(RoundedCornerShape(6.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant)
+    ) {
+        val b = bmp
+        if (b != null) {
+            Image(
+                bitmap = b.asImageBitmap(),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            Icon(
+                imageVector = Icons.Default.MusicNote,
+                contentDescription = null,
+                modifier = Modifier
+                    .size(28.dp)
+                    .align(Alignment.Center),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        if (selected) {
+            Icon(
+                imageVector = Icons.Default.CheckCircle,
+                contentDescription = "선택됨",
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(4.dp)
+            )
+        }
+    }
+}
 
 @Composable
 fun CoverPickerDialog(
@@ -104,61 +152,32 @@ fun CoverPickerDialog(
     onReset: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    val ctx = LocalContext.current
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = {
             if (albums.isEmpty()) {
-                Text("고를 수 있는 앨범이 없어요", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    "고를 수 있는 앨범이 없어요",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             } else {
                 LazyVerticalGrid(
                     columns = GridCells.Adaptive(96.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 420.dp)
                 ) {
-                    items(albums, key = { it.key }) { a ->
-                        val selected = a.key == currentKey
-                        Column(Modifier = Modifier.clickable { onPick(a) }) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .aspectRatio(1f)
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(MaterialTheme.colorScheme.surfaceVariant)
-                            ) {
-                                var bmp by remember(a.key) { mutableStateOf(ThumbCache.peek(a.key)) }
-                                LaunchedEffect(a.key) {
-                                    if (bmp == null) bmp = ThumbCache.load(ctx, a)
-                                }
-                                val b = bmp
-                                if (b != null) {
-                                    Image(
-                                        bitmap = b.asImageBitmap(),
-                                        contentDescription = null,
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier.fillMaxSize()
-                                    )
-                                } else {
-                                    Icon(
-                                        imageVector = Icons.Default.MusicNote,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(28.dp).align(Alignment.Center),
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                                if (selected) {
-                                    Icon(
-                                        imageVector = Icons.Default.CheckCircle,
-                                        contentDescription = "선택됨",
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.align(Alignment.TopEnd).padding(4.dp)
-                                    )
-                                }
-                            }
+                    items(albums, key = { it.key }) { album ->
+                        val selected = album.key == currentKey
+                        Column(
+                            modifier = Modifier.clickable { onPick(album) }
+                        ) {
+                            CoverThumb(album = album, selected = selected)
                             Text(
-                                a.name,
+                                text = album.name,
                                 fontSize = 11.sp,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
