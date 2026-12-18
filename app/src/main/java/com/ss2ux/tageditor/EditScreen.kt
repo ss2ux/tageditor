@@ -804,6 +804,15 @@ fun EditScreen(
                             .onFocusChanged { f -> if (f.isFocused) translateField = "album" }
                     )
                 }
+                if (albumText.isNotEmpty()) {
+                    TextButton(
+                        onClick = {
+                            albumTv = TextFieldValue("", TextRange(0))
+                            translateField = "album"
+                        },
+                        modifier = Modifier.align(Alignment.End)
+                    ) { Text("앨범명 지우기") }
+                }
                 if (!trackMode && folderName.isNotBlank() && albumText != folderName) {
                     TextButton(
                         onClick = {

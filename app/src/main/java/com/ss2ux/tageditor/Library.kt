@@ -203,15 +203,26 @@ fun formatTime(ms: Long): String {
 }
 
 /**
- * 삭제문구: 여기 적힌 문구는 트랙명에 남기지 않는다 (대소문자 구분 없음).
+ * 삭제문구: 여기 적힌 문구는 트랙명·파일명 기반 제목에 남기지 않는다 (대소문자 구분 없음).
  * 문구를 더 지우고 싶으면 deletePhrases 에 추가하면 된다.
  */
 object NameCleaner {
-    val deletePhrases = listOf(".mp3")
+    val deletePhrases = listOf(
+        ".mp3",
+        "_有SE",     // 효과음 있음 표기 — 제목에서 자동 제거
+        "有SE",
+        "_SE있음",
+        "SE있음"
+    )
 
     fun clean(s: String): String {
         var r = s
         for (p in deletePhrases) r = r.replace(p, "", ignoreCase = true)
+        // 제거 후 남은 중복 구분자·공백 정리
+        r = r.replace(Regex("_{2,}"), "_")
+        r = r.replace(Regex("\\s{2,}"), " ")
+        r = r.replace(Regex("[_\\s]+$"), "")
+        r = r.replace(Regex("^[_\\s]+"), "")
         return r.trim()
     }
 }

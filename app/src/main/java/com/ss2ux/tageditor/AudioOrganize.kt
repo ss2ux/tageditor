@@ -13,9 +13,10 @@ import java.util.concurrent.TimeUnit
  * 규칙:
  *  - 음원: 하위 폴더 → 앨범 폴더로 **이동**
  *  - 짝 자막은 **이름이 엄격히 일치**할 때만 (부분 일치·비슷함만으로는 안 됨)
- *      · `track.mp3` + `track.vtt` / `track.srt` / `track.lrc` / `track.txt`
+ *      · `track.mp3` + `track.vtt` / `track.srt` / `track.lrc`
  *      · `track.mp3` + `track.mp3.vtt` (이중 확장자)
  *      · `@@1.mp3` 에 `@@1_No SE.mp3.vtt` 는 **짝 아님**
+ *      · `.txt` 는 대상에서 제외 (다른 폴더 메모/대본 오인 방지)
  *  - 같은 폴더 짝 자막: **이동**
  *  - 자막만 있는 폴더: 위에서 옮긴(또는 앨범에 이미 있는) 음원과 짝이 되고,
  *    앨범에 같은 이름 파일이 없을 때만 **복사**
@@ -25,7 +26,8 @@ object AudioOrganize {
     private val AUDIO_EXT = setOf(
         "mp3", "flac", "m4a", "aac", "ogg", "opus", "wav", "wma", "m4b", "mka"
     )
-    private val SUB_EXT = setOf("srt", "vtt", "lrc", "txt")
+    // .txt 제외 — 메모/대본이 자막으로 딸려 오는 경우 방지
+    private val SUB_EXT = setOf("srt", "vtt", "lrc")
 
     /**
      * 음원 파일명과 자막 파일명이 짝인지.
