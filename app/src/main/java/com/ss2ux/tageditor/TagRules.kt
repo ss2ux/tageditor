@@ -71,14 +71,17 @@ data class TagRule(
     val find: String,
     val replace: String,
     val regex: Boolean = false,
-    val enabled: Boolean = true
+    val enabled: Boolean = true,
+    /** 보기용 탭 이름 (예: 이름만). 빈 값 = 미분류. 적용 방식에는 영향 없음 */
+    val tab: String = ""
 )
 
 /** 규칙 목록을 실제 글에 적용하는 엔진 (화면과 무관한 순수 로직) */
 class TagRuleEngine(
     rules: List<TagRule>,
     private val fixJosa: Boolean,
-    protect: List<String> = emptyList()
+    protect: List<String> = emptyList(),
+    private val chainReplace: Boolean = true
 ) {
     private val plainMap = HashMap<String, String>()
     private var plainRegex: Regex? = null
@@ -159,6 +162,7 @@ class TagRuleEngine(
         }
 
         if (hasRules) {
+            val maxPasses = if (chainReplace) MAX_PASSES else 1
             var passes = 0
             do {
                 val prev = s
@@ -172,7 +176,7 @@ class TagRuleEngine(
                     }
                 }
                 passes++
-            } while (s != prev && passes < MAX_PASSES)
+            } while (s != prev && passes < maxPasses)
         }
 
         // 제외 단어 복원
@@ -210,7 +214,8 @@ object TagRules {
                     find = o.optString("find"),
                     replace = o.optString("replace"),
                     regex = o.optBoolean("regex", false),
-                    enabled = o.optBoolean("enabled", true)
+                    enabled = o.optBoolean("enabled", true),
+                    tab = o.optString("tab", "")
                 )
             }
         } catch (e: Exception) {
@@ -223,7 +228,7 @@ object TagRules {
         for (r in rules) {
             arr.put(
                 JSONObject().put("id", r.id).put("find", r.find).put("replace", r.replace)
-                    .put("regex", r.regex).put("enabled", r.enabled)
+                    .put("regex", r.regex).put("enabled", r.enabled).put("tab", r.tab)
             )
         }
         val f = file(ctx)
@@ -237,6 +242,17 @@ object TagRules {
 
     fun fixJosa(ctx: Context): Boolean = prefs(ctx).getBoolean("fixJosa", true)
     fun setFixJosa(ctx: Context, v: Boolean) = prefs(ctx).edit().putBoolean("fixJosa", v).apply()
+
+    fun chainReplace(ctx: Context): Boolean = prefs(ctx).getBoolean("chainReplace", true)
+    fun setChainReplace(ctx: Context, v: Boolean) = prefs(ctx).edit().putBoolean("chainReplace", v).apply()
+
+    /** 사용자 탭 이름 (보기 분류용) */
+    fun ruleTabs(ctx: Context): List<String> =
+        (prefs(ctx).getString("ruleTabs", "") ?: "").split('\n').map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+
+    fun setRuleTabs(ctx: Context, tabs: List<String>) {
+        prefs(ctx).edit().putString("ruleTabs", tabs.joinToString("\n")).apply()
+    }
 
     /** 제외 단어 (한 줄에 하나, 저장은 줄바꿈으로 이어 붙인 문자열) */
     fun protect(ctx: Context): List<String> =
@@ -270,7 +286,7 @@ object TagRules {
      */
     fun applyTo(ctx: Context, req: EditRequest): Pair<EditRequest, List<String>> {
         val active = load(ctx).filter { it.enabled }
-        val engine = TagRuleEngine(active, fixJosa(ctx), protect(ctx))
+        val engine = TagRuleEngine(active, fixJosa(ctx), protect(ctx), chainReplace(ctx))
         if (!engine.hasRules && protect(ctx).isEmpty()) return req to emptyList()
         val changes = ArrayList<String>()
         fun conv(label: String, v: String?): String? {
@@ -698,12 +714,16 @@ fun TagRulesScreen(onClose: (() -> Unit)? = null) {
     var editing by remember { mutableStateOf<TagRule?>(null) }
     var adding by remember { mutableStateOf(false) }
     var fixJosa by remember { mutableStateOf(TagRules.fixJosa(ctx)) }
+    var chainReplace by remember { mutableStateOf(TagRules.chainReplace(ctx)) }
     var protect by remember { mutableStateOf(TagRules.protect(ctx)) }
+    var ruleTabs by remember { mutableStateOf(TagRules.ruleTabs(ctx)) }
     var query by remember { mutableStateOf("") }
-    // 0 = 전체, 1 = 정규식만
+    // 0 전체, 1 정규식, 2~ 사용자 탭
     var filterIdx by remember { mutableIntStateOf(0) }
     var showCheck by remember { mutableStateOf(false) }
     var showProtect by remember { mutableStateOf(false) }
+    var showChainList by remember { mutableStateOf(false) }
+    var addingTab by remember { mutableStateOf(false) }
     var findings by remember { mutableStateOf<List<TagFinding>?>(null) }
     var checkStale by remember { mutableStateOf(true) }
 
@@ -762,10 +782,13 @@ fun TagRulesScreen(onClose: (() -> Unit)? = null) {
     val listState = rememberLazyListState()
     var prevSize by remember { mutableIntStateOf(rules.size) }
 
+    val curTab: String? = if (filterIdx >= 2) ruleTabs.getOrNull(filterIdx - 2) else null
+    val fIdx = if (filterIdx >= 2 && curTab == null) 0 else filterIdx
     // 최신 추가가 위에 오도록 id 내림차순
-    val shown = remember(rules, q, filterIdx) {
-        val byFilter = when (filterIdx) {
-            1 -> rules.filter { it.regex }
+    val shown = remember(rules, q, fIdx, curTab) {
+        val byFilter = when {
+            fIdx == 1 -> rules.filter { it.regex }
+            curTab != null -> rules.filter { it.tab == curTab }
             else -> rules
         }
         val found = if (q.isEmpty()) byFilter
@@ -793,14 +816,6 @@ fun TagRulesScreen(onClose: (() -> Unit)? = null) {
             Text("치환 규칙", fontSize = 18.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
         }
 
-        Text(
-            "저장할 때 입력한 트랙명·앨범·아티스트·앨범 아티스트·장르에 적용돼요. " +
-                "바뀐 내용은 저장할 때 작은 알림으로 알려 줘요.",
-            fontSize = 13.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = 16.dp)
-        )
-
         // 검색
         OutlinedTextField(
             value = query,
@@ -812,7 +827,7 @@ fun TagRulesScreen(onClose: (() -> Unit)? = null) {
                 .padding(horizontal = 16.dp, vertical = 4.dp)
         )
 
-        // 버튼 줄
+        // 규칙 추가 / 가져오기 / 내보내기 / 연쇄 치환 on/off
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -824,9 +839,65 @@ fun TagRulesScreen(onClose: (() -> Unit)? = null) {
             TextButton(onClick = { adding = true }) { Text("규칙 추가") }
             TextButton(onClick = { importLauncher.launch(arrayOf("*/*")) }) { Text("가져오기") }
             TextButton(
-                onClick = { exportLauncher.launch(if (filterIdx == 1) "정규식규칙.tsv" else "tag_rules.tsv") },
+                onClick = { exportLauncher.launch(if (fIdx == 1) "정규식규칙.tsv" else "tag_rules.tsv") },
                 enabled = rules.isNotEmpty()
-            ) { Text(if (filterIdx == 1) "정규식 내보내기" else "내보내기") }
+            ) { Text(if (fIdx == 1) "정규식 내보내기" else "내보내기") }
+            FilterChip(
+                selected = chainReplace,
+                onClick = {
+                    chainReplace = !chainReplace
+                    TagRules.setChainReplace(ctx, chainReplace)
+                },
+                label = { Text(if (chainReplace) "연쇄 치환 ON" else "연쇄 치환 OFF") }
+            )
+        }
+
+        // 탭: 전체, 정규식, 사용자 탭, +탭
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            FilterChip(
+                selected = fIdx == 0,
+                onClick = { filterIdx = 0 },
+                label = { Text("전체", maxLines = 1, softWrap = false) }
+            )
+            FilterChip(
+                selected = fIdx == 1,
+                onClick = { filterIdx = 1 },
+                label = { Text("정규식", maxLines = 1, softWrap = false) }
+            )
+            for ((j, tn) in ruleTabs.withIndex()) {
+                FilterChip(
+                    selected = fIdx == 2 + j,
+                    onClick = { filterIdx = 2 + j },
+                    label = { Text(tn, maxLines = 1, softWrap = false) }
+                )
+            }
+            TextButton(onClick = { addingTab = true }) { Text("+ 탭", maxLines = 1, softWrap = false) }
+        }
+
+        // 규칙 점검 · 연쇄 목록 · 제외 단어
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 8.dp, vertical = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            TextButton(onClick = {
+                findings = TagRuleCheck.check(rules, protect)
+                checkStale = false
+                showCheck = true
+            }) { Text("규칙 점검") }
+            TextButton(onClick = { showChainList = true }) { Text("연쇄 치환 목록") }
+            TextButton(onClick = { showProtect = true }) {
+                Text(if (protect.isEmpty()) "제외 단어" else "제외 단어 ${protect.size}")
+            }
             TextButton(onClick = {
                 val (deduped, removed) = TagRules.dedupe(rules)
                 if (removed == 0) {
@@ -836,33 +907,6 @@ fun TagRulesScreen(onClose: (() -> Unit)? = null) {
                     Toast.makeText(ctx, "중복 ${removed}개 지웠어요", Toast.LENGTH_SHORT).show()
                 }
             }) { Text("중복 삭제") }
-            TextButton(onClick = {
-                findings = TagRuleCheck.check(rules, protect)
-                checkStale = false
-                showCheck = true
-            }) { Text("충돌 검사") }
-            TextButton(onClick = { showProtect = true }) {
-                Text(if (protect.isEmpty()) "제외 단어" else "제외 단어 ${protect.size}")
-            }
-        }
-
-        // 필터 탭 (전체 / 정규식만)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            FilterChip(
-                selected = filterIdx == 0,
-                onClick = { filterIdx = 0 },
-                label = { Text("전체") }
-            )
-            FilterChip(
-                selected = filterIdx == 1,
-                onClick = { filterIdx = 1 },
-                label = { Text("정규식만") }
-            )
         }
 
         // 조사 보정
@@ -888,7 +932,7 @@ fun TagRulesScreen(onClose: (() -> Unit)? = null) {
 
         Text(
             "규칙 ${rules.size}개 · 켜진 규칙 ${rules.count { it.enabled }}개" +
-                (if (q.isNotEmpty() || filterIdx != 0) " · 표시 ${shown.size}개" else "") +
+                (if (q.isNotEmpty() || fIdx != 0) " · 표시 ${shown.size}개" else "") +
                 (if (protect.isNotEmpty()) " · 제외 단어 ${protect.size}개" else ""),
             fontSize = 12.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -953,10 +997,12 @@ fun TagRulesScreen(onClose: (() -> Unit)? = null) {
     if (adding) {
         RuleEditDialog(
             initial = null,
+            tabs = ruleTabs,
+            defaultTab = curTab ?: "",
             onDismiss = { adding = false },
-            onSave = { find, repl, rx ->
+            onSave = { find, repl, rx, tab ->
                 val nextId = (rules.maxOfOrNull { it.id } ?: 0L) + 1
-                persist(rules + TagRule(nextId, find, repl, rx, true))
+                persist(rules + TagRule(nextId, find, repl, rx, true, tab))
                 adding = false
             },
             onDelete = null
@@ -965,9 +1011,13 @@ fun TagRulesScreen(onClose: (() -> Unit)? = null) {
     editing?.let { cur ->
         RuleEditDialog(
             initial = cur,
+            tabs = ruleTabs,
+            defaultTab = cur.tab,
             onDismiss = { editing = null },
-            onSave = { find, repl, rx ->
-                persist(rules.map { if (it.id == cur.id) it.copy(find = find, replace = repl, regex = rx) else it })
+            onSave = { find, repl, rx, tab ->
+                persist(rules.map {
+                    if (it.id == cur.id) it.copy(find = find, replace = repl, regex = rx, tab = tab) else it
+                })
                 editing = null
             },
             onDelete = {
@@ -1004,18 +1054,76 @@ fun TagRulesScreen(onClose: (() -> Unit)? = null) {
             }
         )
     }
+
+    if (showChainList) {
+        TagChainListDialog(
+            rules = rules,
+            chainEnabled = chainReplace,
+            onToggleChain = {
+                chainReplace = it
+                TagRules.setChainReplace(ctx, it)
+            },
+            onToggleRule = { r, on ->
+                persist(rules.map { if (it.id == r.id) it.copy(enabled = on) else it })
+            },
+            onEditRule = { r -> showChainList = false; editing = r },
+            onClose = { showChainList = false }
+        )
+    }
+
+    if (addingTab) {
+        var tabName by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { addingTab = false },
+            title = { Text("탭 추가") },
+            text = {
+                Column {
+                    OutlinedTextField(
+                        value = tabName,
+                        onValueChange = { tabName = it },
+                        label = { Text("탭 이름 (예: 이름만)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text(
+                        "탭은 규칙을 모아서 보는 분류예요. 적용 방식은 바뀌지 않아요.",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 8.dp)
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val n = tabName.trim()
+                    if (n.isNotEmpty() && n !in ruleTabs) {
+                        val next = ruleTabs + n
+                        ruleTabs = next
+                        TagRules.setRuleTabs(ctx, next)
+                        addingTab = false
+                    }
+                }) { Text("추가") }
+            },
+            dismissButton = {
+                TextButton(onClick = { addingTab = false }) { Text("취소") }
+            }
+        )
+    }
 }
 
 @Composable
 private fun RuleEditDialog(
     initial: TagRule?,
+    tabs: List<String>,
+    defaultTab: String = "",
     onDismiss: () -> Unit,
-    onSave: (find: String, replace: String, regex: Boolean) -> Unit,
+    onSave: (find: String, replace: String, regex: Boolean, tab: String) -> Unit,
     onDelete: (() -> Unit)?
 ) {
     var find by remember { mutableStateOf(initial?.find ?: "") }
     var repl by remember { mutableStateOf(initial?.replace ?: "") }
     var rx by remember { mutableStateOf(initial?.regex ?: false) }
+    var tab by remember { mutableStateOf(initial?.tab ?: defaultTab) }
 
     val regexError = if (rx && find.isNotEmpty()) {
         try {
@@ -1031,7 +1139,7 @@ private fun RuleEditDialog(
         onDismissRequest = onDismiss,
         title = { Text(if (initial == null) "규칙 추가" else "규칙 수정") },
         text = {
-            Column {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
                 OutlinedTextField(
                     value = find,
                     onValueChange = { find = it },
@@ -1059,10 +1167,30 @@ private fun RuleEditDialog(
                         color = MaterialTheme.colorScheme.error
                     )
                 }
+                if (tabs.isNotEmpty()) {
+                    Text("탭", fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
+                    Row(
+                        Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        FilterChip(
+                            selected = tab.isEmpty(),
+                            onClick = { tab = "" },
+                            label = { Text("없음") }
+                        )
+                        for (t in tabs) {
+                            FilterChip(
+                                selected = tab == t,
+                                onClick = { tab = t },
+                                label = { Text(t) }
+                            )
+                        }
+                    }
+                }
             }
         },
         confirmButton = {
-            TextButton(enabled = canSave, onClick = { onSave(find, repl, rx) }) { Text("저장") }
+            TextButton(enabled = canSave, onClick = { onSave(find, repl, rx, tab) }) { Text("저장") }
         },
         dismissButton = {
             Row {
@@ -1073,6 +1201,123 @@ private fun RuleEditDialog(
             }
         }
     )
+}
+
+@Composable
+private fun TagChainListDialog(
+    rules: List<TagRule>,
+    chainEnabled: Boolean,
+    onToggleChain: (Boolean) -> Unit,
+    onToggleRule: (TagRule, Boolean) -> Unit,
+    onEditRule: (TagRule) -> Unit,
+    onClose: () -> Unit
+) {
+    val chains = remember(rules) { buildTagChainGroups(rules) }
+    Dialog(
+        onDismissRequest = onClose,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(modifier = Modifier.fillMaxWidth(0.96f).fillMaxSize(0.85f)) {
+            Column(Modifier.fillMaxSize().padding(16.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "연쇄 치환 목록",
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(onClick = onClose) { Text("닫기") }
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(vertical = 8.dp)
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("연쇄 치환", fontWeight = FontWeight.SemiBold)
+                        Text(
+                            if (chainEnabled) "A→B→C 가 한 번에 이어져요 (최대 ${TagRuleEngine.MAX_PASSES}패스)"
+                            else "한 패스만 적용해요 (A→B 만)",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(checked = chainEnabled, onCheckedChange = onToggleChain)
+                }
+                HorizontalDivider()
+                Text(
+                    if (chains.isEmpty()) "이어지는 규칙이 없어요."
+                    else "바꿀 말이 다음 규칙의 찾을 말로 이어지는 그룹이에요. 스위치로 연쇄를 끊을 수 있어요.",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(vertical = 8.dp)
+                )
+                LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(chains, key = { it.joinToString(",") { r -> r.id.toString() } }) { group ->
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+                        ) {
+                            Column(Modifier.padding(12.dp)) {
+                                Text(
+                                    group.joinToString(" → ") { it.find } +
+                                        " → " + group.last().replace.ifEmpty { "(삭제)" },
+                                    fontWeight = FontWeight.Medium,
+                                    fontSize = 14.sp
+                                )
+                                for (r in group) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)
+                                    ) {
+                                        Switch(
+                                            checked = r.enabled,
+                                            onCheckedChange = { onToggleRule(r, it) }
+                                        )
+                                        Column(
+                                            Modifier
+                                                .weight(1f)
+                                                .clickable { onEditRule(r) }
+                                                .padding(start = 8.dp)
+                                        ) {
+                                            Text(
+                                                "${r.find} → ${r.replace.ifEmpty { "(삭제)" }}",
+                                                fontSize = 13.sp,
+                                                maxLines = 2
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun buildTagChainGroups(rules: List<TagRule>): List<List<TagRule>> {
+    val plain = rules.filter { !it.regex && it.find.isNotEmpty() && it.replace.isNotEmpty() }
+    val byFind = plain.groupBy { it.find }
+    val involved = HashSet<Long>()
+    val groups = ArrayList<List<TagRule>>()
+    for (start in plain) {
+        if (start.id in involved) continue
+        if (byFind[start.replace].isNullOrEmpty()) continue
+        val chain = ArrayList<TagRule>()
+        var cur: TagRule? = start
+        val seen = HashSet<Long>()
+        while (cur != null && cur.id !in seen) {
+            seen.add(cur.id)
+            chain.add(cur)
+            cur = byFind[cur.replace].orEmpty().firstOrNull { it.id !in seen }
+        }
+        if (chain.size >= 2) {
+            chain.forEach { involved.add(it.id) }
+            groups.add(chain)
+        }
+    }
+    return groups
 }
 
 @Composable
