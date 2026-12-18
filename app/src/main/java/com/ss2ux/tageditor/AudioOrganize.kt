@@ -12,9 +12,13 @@ import java.util.concurrent.TimeUnit
  *
  * 규칙:
  *  - 음원: 하위 폴더 → 앨범 폴더로 **이동**
- *  - 음원과 **같은 폴더**에 이름 줄기가 맞는 자막: **이동** (음원과 함께)
- *  - **자막만** 있는 하위 폴더: 앨범에 **같은 이름 파일이 아직 없을 때만** 복사
- *    (이미 음원 폴더에서 옮긴 자막과 겹치면 건너뜀 · 덮어쓰기/_1 중복 없음)
+ *  - 짝 자막은 **이름이 엄격히 일치**할 때만 (부분 일치·비슷함만으로는 안 됨)
+ *      · `track.mp3` + `track.vtt` / `track.srt` / `track.lrc` / `track.txt`
+ *      · `track.mp3` + `track.mp3.vtt` (이중 확장자)
+ *      · `@@1.mp3` 에 `@@1_No SE.mp3.vtt` 는 **짝 아님**
+ *  - 같은 폴더 짝 자막: **이동**
+ *  - 자막만 있는 폴더: 위에서 옮긴(또는 앨범에 이미 있는) 음원과 짝이 되고,
+ *    앨범에 같은 이름 파일이 없을 때만 **복사**
  */
 object AudioOrganize {
 
@@ -22,6 +26,30 @@ object AudioOrganize {
         "mp3", "flac", "m4a", "aac", "ogg", "opus", "wav", "wma", "m4b", "mka"
     )
     private val SUB_EXT = setOf("srt", "vtt", "lrc", "txt")
+
+    /**
+     * 음원 파일명과 자막 파일명이 짝인지.
+     * 줄기를 **정확히** 같게 요구한다 (접두/부분 일치 불가).
+     */
+    fun isPairedSub(audioFileName: String, subFileName: String): Boolean {
+        val a = audioFileName.lowercase()
+        val s = subFileName.lowercase()
+        if ('.' !in a || '.' !in s) return false
+        val aExt = a.substringAfterLast('.')
+        val sExt = s.substringAfterLast('.')
+        if (aExt !in AUDIO_EXT || sExt !in SUB_EXT) return false
+        val aStem = a.substringBeforeLast('.')          // track
+        val sBase = s.substringBeforeLast('.')          // track  또는  track.mp3
+        // track.vtt / track.srt …
+        if (sBase == aStem) return true
+        // track.mp3.vtt
+        if (sBase == a) return true
+        return false
+    }
+
+    /** 여러 음원 중 하나라도 짝이면 true */
+    fun isPairedWithAny(audioNames: Collection<String>, subFileName: String): Boolean =
+        audioNames.any { isPairedSub(it, subFileName) }
 
     class Result(
         val movedAudio: Int,
@@ -91,28 +119,17 @@ object AudioOrganize {
             }
         }
 
-        fun stemKeys(fileName: String): Set<String> {
-            val lower = fileName.lowercase()
-            val keys = linkedSetOf<String>()
-            if ('.' !in lower) {
-                keys.add(lower)
-                return keys
+        // 앨범 루트에 이미 있는 음원 + 이번 정리로 옮길 음원 이름 (자막 짝 판정용)
+        val knownAudioNames = linkedSetOf<String>()
+        albumDir.listFiles()?.forEach { f ->
+            if (f.isFile && f.name.substringAfterLast('.', "").lowercase() in AUDIO_EXT) {
+                knownAudioNames.add(f.name)
             }
-            var cur = lower.substringBeforeLast('.')
-            keys.add(cur)
-            // song.mp3.vtt → song.mp3, song
-            while ('.' in cur) {
-                val ext = cur.substringAfterLast('.')
-                if (ext in AUDIO_EXT) {
-                    keys.add(cur)
-                    cur = cur.substringBeforeLast('.')
-                    keys.add(cur)
-                } else break
-            }
-            return keys
         }
 
-        fun walk(dir: File) {
+        // 1) 음원 폴더: 음원 이동 + 엄격히 짝인 자막만 이동
+        // 2) 자막 전용 폴더: knownAudioNames 와 짝인 것만, 이름 충돌 없을 때 복사
+        fun walkAudioFolders(dir: File) {
             val list = dir.listFiles() ?: return
             val files = list.filter { it.isFile }
             val dirs = list.filter { it.isDirectory && !it.name.startsWith(".") }
@@ -125,21 +142,37 @@ object AudioOrganize {
                     it.name.substringAfterLast('.', "").lowercase() in SUB_EXT
                 }
                 if (audios.isNotEmpty()) {
-                    // 음원 있는 폴더: 음원 이동 + 이름 줄기 맞는 자막도 이동
-                    val audioKeyUnion = linkedSetOf<String>()
+                    val audioNames = audios.map { it.name }
                     for (audio in audios) {
                         schedule(audio, uniqueDest(albumDir, audio.name), move = true)
-                        audioKeyUnion.addAll(stemKeys(audio.name))
+                        knownAudioNames.add(audio.name)
                     }
                     for (sub in subs) {
-                        if (audioKeyUnion.intersect(stemKeys(sub.name)).isNotEmpty()) {
+                        if (isPairedWithAny(audioNames, sub.name)) {
                             schedule(sub, uniqueDest(albumDir, sub.name), move = true)
                         }
                     }
-                } else if (subs.isNotEmpty()) {
-                    // 자막만 있는 폴더: 앨범에 같은 이름이 없을 때만 복사
-                    // (음원 폴더에서 이미 옮긴 자막과 겹치면 스킵 — 덮어쓰기·_1 중복 없음)
+                }
+            }
+            for (d in dirs) walkAudioFolders(d)
+        }
+
+        fun walkSubOnlyFolders(dir: File) {
+            val list = dir.listFiles() ?: return
+            val files = list.filter { it.isFile }
+            val dirs = list.filter { it.isDirectory && !it.name.startsWith(".") }
+
+            if (dir != albumDir) {
+                val audios = files.filter {
+                    it.name.substringAfterLast('.', "").lowercase() in AUDIO_EXT
+                }
+                val subs = files.filter {
+                    it.name.substringAfterLast('.', "").lowercase() in SUB_EXT
+                }
+                // 음원이 없는 폴더만
+                if (audios.isEmpty() && subs.isNotEmpty()) {
                     for (sub in subs) {
+                        if (!isPairedWithAny(knownAudioNames, sub.name)) continue
                         val lower = sub.name.lowercase()
                         if (lower in reservedDest) continue
                         val dest = File(albumDir, sub.name)
@@ -148,10 +181,11 @@ object AudioOrganize {
                     }
                 }
             }
-            for (d in dirs) walk(d)
+            for (d in dirs) walkSubOnlyFolders(d)
         }
 
-        walk(albumDir)
+        walkAudioFolders(albumDir)
+        walkSubOnlyFolders(albumDir)
 
         if (jobs.isEmpty()) {
             return Result(0, 0, 0, emptyList(), null)
