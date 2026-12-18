@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -121,7 +122,7 @@ fun CoverPickerDialog(
                         val selected = a.key == currentKey
                         Column(Modifier = Modifier.clickable { onPick(a) }) {
                             Box(
-                                Modifier
+                                modifier = Modifier
                                     .fillMaxWidth()
                                     .aspectRatio(1f)
                                     .clip(RoundedCornerShape(6.dp))
@@ -137,19 +138,19 @@ fun CoverPickerDialog(
                                         bitmap = b.asImageBitmap(),
                                         contentDescription = null,
                                         contentScale = ContentScale.Crop,
-                                        modifier = Modifier.fillMaxWidth().aspectRatio(1f)
+                                        modifier = Modifier.fillMaxSize()
                                     )
                                 } else {
                                     Icon(
-                                        Icons.Default.MusicNote,
-                                        null,
-                                        Modifier.size(28.dp).align(Alignment.Center),
+                                        imageVector = Icons.Default.MusicNote,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(28.dp).align(Alignment.Center),
                                         tint = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
                                 if (selected) {
                                     Icon(
-                                        Icons.Default.CheckCircle,
+                                        imageVector = Icons.Default.CheckCircle,
                                         contentDescription = "선택됨",
                                         tint = MaterialTheme.colorScheme.primary,
                                         modifier = Modifier.align(Alignment.TopEnd).padding(4.dp)

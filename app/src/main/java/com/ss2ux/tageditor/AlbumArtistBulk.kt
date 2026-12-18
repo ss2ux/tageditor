@@ -367,6 +367,102 @@ fun albumsForTrackIds(albums: List<Album>, trackIds: Set<Long>): List<Album> {
         .sortedBy { it.name.lowercase() }
 }
 
+data class GenreGroup(
+    val name: String,
+    val trackIds: Set<Long>
+) {
+    val trackCount: Int get() = trackIds.size
+}
+
+fun queryGenreGroups(context: Context, folders: Set<String>): List<GenreGroup> {
+    if (Build.VERSION.SDK_INT < 30 || folders.isEmpty()) return emptyList()
+    val map = LinkedHashMap<String, HashSet<Long>>()
+    val collection = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+    val cols = arrayOf(
+        MediaStore.Audio.Media._ID,
+        MediaStore.Audio.Media.GENRE,
+        MediaStore.Audio.Media.RELATIVE_PATH
+    )
+    val where = folders.joinToString(" OR ") { "${MediaStore.Audio.Media.RELATIVE_PATH} LIKE ?" }
+    val args = folders.map { "$it/%" }.toTypedArray()
+    context.contentResolver.query(collection, cols, where, args, null)?.use { c ->
+        val iId = c.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
+        val iG = c.getColumnIndexOrThrow(MediaStore.Audio.Media.GENRE)
+        while (c.moveToNext()) {
+            val raw = (c.getString(iG) ?: "").trim()
+            if (raw.isEmpty() || raw == "<unknown>") continue
+            val id = c.getLong(iId)
+            for (part in splitAlbumArtistParts(raw)) {
+                map.getOrPut(part) { HashSet() }.add(id)
+            }
+        }
+    }
+    return map.map { (name, ids) -> GenreGroup(name, ids) }
+        .sortedBy { it.name.lowercase() }
+}
+
+fun renameGenrePart(
+    context: Context,
+    from: String,
+    to: String,
+    trackIds: Set<Long>
+): String {
+    if (trackIds.isEmpty()) return "대상 곡이 없어요"
+    val base = Environment.getExternalStorageDirectory()
+    val done = ArrayList<String>()
+    val failed = ArrayList<String>()
+    for (id in trackIds) {
+        val uri = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id)
+        var rel: String? = null
+        var oldGenre = ""
+        context.contentResolver.query(
+            uri,
+            arrayOf(
+                MediaStore.Audio.Media.RELATIVE_PATH,
+                MediaStore.Audio.Media.DISPLAY_NAME,
+                MediaStore.Audio.Media.GENRE
+            ),
+            null, null, null
+        )?.use { c ->
+            if (c.moveToFirst()) {
+                val path = c.getString(0) ?: ""
+                val name = c.getString(1) ?: ""
+                rel = path + name
+                oldGenre = (c.getString(2) ?: "").trim()
+            }
+        }
+        if (rel.isNullOrEmpty()) {
+            failed.add("id=$id (경로 없음)")
+            continue
+        }
+        val newGenre = replaceAlbumArtistPart(oldGenre, from, to) ?: continue
+        val f = File(base, rel)
+        try {
+            if (!f.name.endsWith(".mp3", ignoreCase = true)) {
+                failed.add("${f.name} (mp3만)")
+                continue
+            }
+            Id3Writer.write(f, EditRequest(trackIds = listOf(id), genre = newGenre))
+            done.add(f.absolutePath)
+        } catch (e: Throwable) {
+            failed.add("${f.name} (${e.message ?: e.javaClass.simpleName})")
+        }
+    }
+    if (done.isNotEmpty()) {
+        try {
+            val latch = CountDownLatch(done.size)
+            MediaScannerConnection.scanFile(context, done.toTypedArray(), null) { _, _ -> latch.countDown() }
+            latch.await(30, TimeUnit.SECONDS)
+        } catch (_: Throwable) { }
+    }
+    return when {
+        done.size == trackIds.size -> "${done.size}곡 반영 ($from → $to)"
+        done.isNotEmpty() -> "${done.size}/${trackIds.size}곡 반영 · 실패 ${failed.size}"
+        else -> failed.firstOrNull() ?: "저장에 실패했어요"
+    }
+}
+
+
 
 /** 그룹에 속한 앨범 중 가장 최근에 추가된 앨범 (아트 기본 대표용) */
 fun latestAlbumForTracks(albums: List<Album>, trackIds: Set<Long>): Album? =
@@ -1100,6 +1196,33 @@ fun GenreBrowseScreen(
 
 
 
+
+/** 자막이 한 곡도 없는 앨범 */
+
+/** 오디오 파일명과 짝인 자막 파일이 있는지 (txt/lrc/srt/vtt, name.ext.vtt 포함) */
+fun audioHasSubtitle(audio: File): Boolean {
+    val parent = audio.parentFile ?: return false
+    val name = audio.name
+    val base = name.substringBeforeLast('.', name)
+    val exts = listOf("txt", "lrc", "srt", "vtt")
+    for (ext in exts) {
+        if (File(parent, "$base.$ext").isFile) return true
+        if (File(parent, "$name.$ext").isFile) return true
+    }
+    return false
+}
+
+fun albumsMissingSubtitles(context: Context, albums: List<Album>): List<Album> {
+    val base = Environment.getExternalStorageDirectory()
+    return albums.filter { album ->
+        val tracks = album.tracks
+        if (tracks.isEmpty()) true
+        else tracks.none { t ->
+            val rel = if (t.relPath.isNotEmpty()) t.relPath else album.path + t.displayName
+            audioHasSubtitle(File(base, rel))
+        }
+    }
+}
 
 @Composable
 fun MissingSubtitlesScreen(
