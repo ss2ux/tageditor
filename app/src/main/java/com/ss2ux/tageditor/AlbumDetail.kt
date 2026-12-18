@@ -569,7 +569,7 @@ fun AlbumDetailScreen(album: Album, onBack: () -> Unit) {
                 Text(
                     "하위 폴더에 흩어진 음원을 이 앨범의 바깥 폴더로 모아요.\n\n" +
                         "· 음원이 있는 폴더만 대상이에요\n" +
-                        "· 같은 폴더에 이름 줄기가 맞는 자막(.vtt .srt .lrc .txt)만 함께 옮겨요\n" +
+                        "· 같은 폴더에 이름 줄기가 맞는 자막(.vtt .srt .lrc .txt)은 앨범 폴더로 복사해요 (원본·자막 폴더는 유지)\n" +
                         "· 음원 없이 자막만 있는 폴더는 그대로 둡니다\n\n" +
                         "뮤직 플레이어에서 앨범이 쪼개져 보일 때 쓰면 좋아요."
                 )
@@ -596,9 +596,8 @@ fun AlbumDetailScreen(album: Album, onBack: () -> Unit) {
                                 Toast.makeText(ctx, "이미 한 폴더에 모여 있어요", Toast.LENGTH_SHORT).show()
                             } else {
                                 val msg = buildString {
-                                    append("음원 ${r.movedAudio}개")
-                                    if (r.movedSub > 0) append(" · 자막 ${r.movedSub}개")
-                                    append(" 옮겼어요")
+                                    append("음원 ${r.movedAudio}개 옮김")
+                                    if (r.movedSub > 0) append(" · 자막 ${r.movedSub}개 복사")
                                     if (r.failed.isNotEmpty()) append(" (실패 ${r.failed.size}개)")
                                 }
                                 Toast.makeText(ctx, msg, Toast.LENGTH_LONG).show()

@@ -126,8 +126,12 @@ data class EditRequest(
     }
 }
 
-// 폴더명 끝의 RJ번호(RJ123456, [RJ123456], (RJ01234567), _RJ123456 등)는 앨범명 기본값에서 뺀다.
-private val rjTail = Regex("""[\s_\-]*[\[(（【]?\s*RJ\d{6,}\s*[\])）】]?\s*$""", RegexOption.IGNORE_CASE)
+// 폴더명 끝의 RJ/DLJ 번호(및 숫자 뒤 접미사 -CHS-mp3 등)는 앨범명 기본값에서 뺀다.
+// 예: "제목 RJ123456", "[DLJ-00000000]", "… DLJ-00000000-CHS-mp3"
+private val rjTail = Regex(
+    """[\s_\-]*[\[(（【]?\s*(?:RJ|DLJ-?)\d{6,}(?:[-_][A-Za-z0-9]+)*\s*[\])）】]?\s*$""",
+    RegexOption.IGNORE_CASE
+)
 
 private fun stripRj(name: String): String {
     var r = name.trim()

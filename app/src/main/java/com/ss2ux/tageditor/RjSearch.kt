@@ -30,16 +30,28 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 /**
- * 폴더명에서 RJ 번호를 뽑아, 사용자가 설정에 적어 둔 검색 주소로 외부 브라우저를 연다.
+ * 폴더명에서 RJ/DLJ 번호를 뽑아, 사용자가 설정에 적어 둔 검색 주소로 외부 브라우저를 연다.
  * 검색 주소 안의 "RJ값" 이라는 글자가 RJ 번호(예: RJ123456)로 바뀐다.
+ *
+ * 인식 예:
+ * - RJ12345678 / rj01234567
+ * - DLJ-00000000 / DLJ00000000
+ * - DLJ-00000000-CHS-mp3  → 숫자 뒤 접미사(-CHS-mp3 등)는 버리고 RJ00000000 으로 정규화
  */
 object RjSearch {
     const val PLACEHOLDER = "RJ값"
 
-    private val RJ = Regex("RJ\\d{6,8}", RegexOption.IGNORE_CASE)
+    /** RJ 또는 DLJ(- 선택) + 6~8자리 숫자. 숫자 뒤 접미사는 캡처하지 않음. */
+    private val CODE = Regex("""(?:RJ|DLJ-?)(\d{6,8})""", RegexOption.IGNORE_CASE)
 
-    /** 글에서 처음 나오는 RJ 번호 (없으면 null). 항상 대문자로 돌려준다. */
-    fun extract(text: String): String? = RJ.find(text)?.value?.uppercase()
+    /**
+     * 글에서 처음 나오는 RJ/DLJ 번호 (없으면 null).
+     * 항상 "RJ" + 숫자(대문자)로 돌려준다. DLJ-… 도 RJ… 로 통일.
+     */
+    fun extract(text: String): String? {
+        val m = CODE.find(text) ?: return null
+        return "RJ" + m.groupValues[1]
+    }
 
     fun hasPlaceholder(template: String): Boolean = template.contains(PLACEHOLDER)
 

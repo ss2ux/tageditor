@@ -27,6 +27,8 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -48,6 +50,9 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+
+/** 아티스트 탭 화면의 하위 모드 (앨범 아티스트 / 아티스트) */
+private enum class ArtistBrowseMode { AlbumArtist, Artist }
 
 data class AlbumArtistGroup(
     val name: String,
@@ -248,6 +253,91 @@ fun renameAlbumArtistPart(
     }
 }
 
+/** ARTIST(TPE1) 기준 · 앨범 아티스트와 동일하게 " · "/" / " 조각을 나눈다 */
+fun queryArtistGroups(context: Context, folders: Set<String>): List<AlbumArtistGroup> {
+    if (Build.VERSION.SDK_INT < 30 || folders.isEmpty()) return emptyList()
+    val map = LinkedHashMap<String, LinkedHashMap<Long, String>>()
+    val collection = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+    val cols = arrayOf(
+        MediaStore.Audio.Media._ID,
+        MediaStore.Audio.Media.ARTIST,
+        MediaStore.Audio.Media.RELATIVE_PATH
+    )
+    val where = folders.joinToString(" OR ") { "${MediaStore.Audio.Media.RELATIVE_PATH} LIKE ?" }
+    val args = folders.map { "$it/%" }.toTypedArray()
+    context.contentResolver.query(collection, cols, where, args, null)?.use { c ->
+        val iId = c.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
+        val iAr = c.getColumnIndexOrThrow(MediaStore.Audio.Media.ARTIST)
+        while (c.moveToNext()) {
+            val full = (c.getString(iAr) ?: "").trim()
+            if (full.isEmpty() || full == "<unknown>") continue
+            val id = c.getLong(iId)
+            for (part in splitAlbumArtistParts(full)) {
+                map.getOrPut(part) { LinkedHashMap() }[id] = full
+            }
+        }
+    }
+    return map.map { (name, tracks) ->
+        AlbumArtistGroup(name, tracks)
+    }.sortedBy { it.name.lowercase() }
+}
+
+/** 곡마다 아티스트 문자열이 다를 수 있으므로 파일별로 기록 (TPE1) */
+fun renameArtistPart(
+    context: Context,
+    from: String,
+    to: String,
+    trackFull: Map<Long, String>
+): String {
+    if (trackFull.isEmpty()) return "대상 곡이 없어요"
+    val base = Environment.getExternalStorageDirectory()
+    val done = ArrayList<String>()
+    val failed = ArrayList<String>()
+    for ((id, full) in trackFull) {
+        val newFull = replaceAlbumArtistPart(full, from, to) ?: continue
+        val uri = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id)
+        var rel: String? = null
+        context.contentResolver.query(
+            uri,
+            arrayOf(MediaStore.Audio.Media.RELATIVE_PATH, MediaStore.Audio.Media.DISPLAY_NAME),
+            null, null, null
+        )?.use { c ->
+            if (c.moveToFirst()) {
+                val path = c.getString(0) ?: ""
+                val name = c.getString(1) ?: ""
+                rel = path + name
+            }
+        }
+        if (rel.isNullOrEmpty()) {
+            failed.add("id=$id (경로 없음)")
+            continue
+        }
+        val f = File(base, rel)
+        try {
+            if (!f.name.endsWith(".mp3", ignoreCase = true)) {
+                failed.add("${f.name} (mp3만)")
+                continue
+            }
+            Id3Writer.write(f, EditRequest(trackIds = listOf(id), artist = newFull))
+            done.add(f.absolutePath)
+        } catch (e: Throwable) {
+            failed.add("${f.name} (${e.message ?: e.javaClass.simpleName})")
+        }
+    }
+    if (done.isNotEmpty()) {
+        try {
+            val latch = CountDownLatch(done.size)
+            MediaScannerConnection.scanFile(context, done.toTypedArray(), null) { _, _ -> latch.countDown() }
+            latch.await(30, TimeUnit.SECONDS)
+        } catch (_: Throwable) { }
+    }
+    return when {
+        done.size == trackFull.size -> "${done.size}곡 반영 ($from → $to)"
+        done.isNotEmpty() -> "${done.size}/${trackFull.size}곡 반영 · 실패 ${failed.size}"
+        else -> failed.firstOrNull() ?: "저장에 실패했어요"
+    }
+}
+
 /** track id 집합이 포함된 앨범 목록 (홈 목록 기준) */
 fun albumsForTrackIds(albums: List<Album>, trackIds: Set<Long>): List<Album> {
     if (trackIds.isEmpty()) return emptyList()
@@ -385,6 +475,7 @@ fun AlbumArtistBrowseScreen(
 ) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
+    var mode by remember { mutableStateOf(ArtistBrowseMode.AlbumArtist) }
     var groups by remember { mutableStateOf<List<AlbumArtistGroup>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var expanded by remember { mutableStateOf<String?>(null) }
@@ -394,15 +485,29 @@ fun AlbumArtistBrowseScreen(
     var message by remember { mutableStateOf<String?>(null) }
     val gridState = rememberLazyGridState()
 
+    val modeLabel = when (mode) {
+        ArtistBrowseMode.AlbumArtist -> "앨범 아티스트"
+        ArtistBrowseMode.Artist -> "아티스트"
+    }
+
     fun reload() {
         scope.launch {
             loading = true
-            groups = withContext(Dispatchers.IO) { queryAlbumArtistGroups(ctx, folders) }
+            groups = withContext(Dispatchers.IO) {
+                when (mode) {
+                    ArtistBrowseMode.AlbumArtist -> queryAlbumArtistGroups(ctx, folders)
+                    ArtistBrowseMode.Artist -> queryArtistGroups(ctx, folders)
+                }
+            }
             loading = false
         }
     }
 
-    LaunchedEffect(folders) { reload() }
+    LaunchedEffect(folders, mode) {
+        expanded = null
+        message = null
+        reload()
+    }
 
     // 펼친 그룹의 앨범 (헤더+카드가 한 그리드에 들어가 스크롤바가 같이 반응)
     val expandedAlbums = remember(expanded, albums, groups) {
@@ -412,17 +517,23 @@ fun AlbumArtistBrowseScreen(
     }
 
     Column(Modifier.fillMaxSize()) {
-        Text(
-            "앨범 아티스트",
-            fontSize = 18.sp,
-            fontWeight = FontWeight.Bold,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
-        )
+        TabRow(selectedTabIndex = mode.ordinal) {
+            Tab(
+                selected = mode == ArtistBrowseMode.AlbumArtist,
+                onClick = { mode = ArtistBrowseMode.AlbumArtist },
+                text = { Text("앨범 아티스트") }
+            )
+            Tab(
+                selected = mode == ArtistBrowseMode.Artist,
+                onClick = { mode = ArtistBrowseMode.Artist },
+                text = { Text("아티스트") }
+            )
+        }
         Text(
             "탭: 앨범(아트) 열기/닫기 · 길게 누르기: 이름 변경",
             fontSize = 12.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp)
+            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 8.dp)
         )
         if (Build.VERSION.SDK_INT < 30) {
             Text(
@@ -434,7 +545,7 @@ fun AlbumArtistBrowseScreen(
         if (loading) {
             CircularProgressIndicator(Modifier.padding(24.dp).align(Alignment.CenterHorizontally))
         } else if (groups.isEmpty()) {
-            Text("표시할 앨범 아티스트가 없어요.", modifier = Modifier.padding(16.dp))
+            Text("표시할 ${modeLabel}가 없어요.", modifier = Modifier.padding(16.dp))
         } else {
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 LazyVerticalGrid(
@@ -448,7 +559,7 @@ fun AlbumArtistBrowseScreen(
                     groups.forEach { g ->
                         val open = expanded == g.name
                         item(
-                            key = "aa-h-${g.name}",
+                            key = "aa-h-${mode.name}-${g.name}",
                             span = { GridItemSpan(maxLineSpan) }
                         ) {
                             Column(
@@ -482,7 +593,7 @@ fun AlbumArtistBrowseScreen(
                         if (open) {
                             if (expandedAlbums.isEmpty()) {
                                 item(
-                                    key = "aa-empty-${g.name}",
+                                    key = "aa-empty-${mode.name}-${g.name}",
                                     span = { GridItemSpan(maxLineSpan) }
                                 ) {
                                     Text(
@@ -495,7 +606,7 @@ fun AlbumArtistBrowseScreen(
                             } else {
                                 items(
                                     expandedAlbums,
-                                    key = { "aa-${g.name}-${it.key}" }
+                                    key = { "aa-${mode.name}-${g.name}-${it.key}" }
                                 ) { al ->
                                     AlbumCard(al, isNew = false) { onOpenAlbum(al) }
                                 }
@@ -514,7 +625,7 @@ fun AlbumArtistBrowseScreen(
     editing?.let { g ->
         AlertDialog(
             onDismissRequest = { if (!busy) editing = null },
-            title = { Text("앨범 아티스트 이름 변경") },
+            title = { Text("$modeLabel 이름 변경") },
             text = {
                 Column {
                     Text(
@@ -535,10 +646,16 @@ fun AlbumArtistBrowseScreen(
                     enabled = !busy && newName.trim().isNotEmpty() && newName.trim() != g.name,
                     onClick = {
                         val nn = newName.trim()
+                        val currentMode = mode
                         busy = true
                         scope.launch {
                             val result = withContext(Dispatchers.IO) {
-                                renameAlbumArtistPart(ctx, g.name, nn, g.trackFull)
+                                when (currentMode) {
+                                    ArtistBrowseMode.AlbumArtist ->
+                                        renameAlbumArtistPart(ctx, g.name, nn, g.trackFull)
+                                    ArtistBrowseMode.Artist ->
+                                        renameArtistPart(ctx, g.name, nn, g.trackFull)
+                                }
                             }
                             busy = false
                             editing = null

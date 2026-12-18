@@ -9,14 +9,17 @@ import java.util.concurrent.TimeUnit
 
 /**
  * 폴더명에서 **제목 부분**만 보고, 통째로 같은 문장이 연속 두 번인 경우만 한 번으로 줄인다.
- * 끝의 RJ번호(RJ123456, [RJ…], (RJ…) 등)는 비교·접기에서 **제외**하고, 결과 이름에 그대로 붙인다.
+ * 끝의 RJ/DLJ 번호(및 숫자 뒤 접미사 -CHS-mp3 등)는 비교·접기에서 **제외**하고, 결과 이름에 그대로 붙인다.
  */
 object FolderNameDedup {
 
     private const val MIN_UNIT = 6
 
     private val rjTail =
-        Regex("""[\s_\-]*[\[(（【]?\s*RJ\d{6,}\s*[\])）】]?\s*$""", RegexOption.IGNORE_CASE)
+        Regex(
+            """[\s_\-]*[\[(（【]?\s*(?:RJ|DLJ-?)\d{6,}(?:[-_][A-Za-z0-9]+)*\s*[\])）】]?\s*$""",
+            RegexOption.IGNORE_CASE
+        )
 
     data class Proposal(val dir: File, val from: String, val to: String)
 
