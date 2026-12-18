@@ -564,9 +564,11 @@ fun EditScreen(
     // 앨범 태그는 저장할 때 치환 규칙이 적용되므로, 폴더명도 같은 규칙을 거쳐서 둘이 같게 맞춘다
     // 규칙·제외 단어·조사 보정 설정이 바뀌면 다음 재구성 때 엔진이 새로 만들어진다
     val ruleEngine = TagRuleEngine(TagRules.load(ctx), TagRules.fixJosa(ctx), TagRules.protect(ctx))
-    val folderTarget = if (canRenameFolder && rjCode != null) {
-        FolderRename.buildName(NameCleaner.clean(ruleEngine.clean(albumText.trim())), rjCode)
-    } else ""
+    val folderBuilt = if (canRenameFolder && rjCode != null) {
+        FolderRename.buildNameFitted(NameCleaner.clean(ruleEngine.clean(albumText.trim())), rjCode)
+    } else null
+    val folderTarget = folderBuilt?.name ?: ""
+    val folderTruncated = folderBuilt?.truncated == true
     val folderRenameOn = canRenameFolder && renameChecked && folderTarget.isNotBlank() && folderTarget != rawFolderName
     // 화면 값에는 손 안 대도, 치환 규칙을 적용하면 달라지는 필드가 있으면 저장 가능
     val rulesWouldChange = remember(
@@ -852,6 +854,14 @@ fun EditScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(start = 12.dp, bottom = 4.dp)
                         )
+                        if (folderTruncated && folderTarget.isNotBlank()) {
+                            Text(
+                                "폴더명이 길어 자른 형태로 저장합니다. (끝 RJ는 유지)",
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.padding(start = 12.dp, bottom = 4.dp)
+                            )
+                        }
                     }
                 }
                 if (trackMode && (artistMajor.isNotEmpty() || albumArtistMajor.isNotEmpty() || yearMajor.isNotEmpty())) {

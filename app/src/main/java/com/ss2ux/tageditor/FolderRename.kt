@@ -23,7 +23,15 @@ object FolderPrefs {
 class FolderRenameResult(
     /** 성공하면 바뀐 앨범의 키(= 새 RELATIVE_PATH), 실패하면 null */
     val newKey: String?,
-    val error: String?
+    val error: String?,
+    /** 성공 시 부가 안내 (예: 길이 때문에 자름) */
+    val note: String? = null
+)
+
+data class BuiltFolderName(
+    val name: String,
+    /** 파일시스템 길이 제한으로 제목을 잘랐으면 true (끝 RJ는 유지) */
+    val truncated: Boolean
 )
 
 /**
@@ -31,6 +39,12 @@ class FolderRenameResult(
  * 바꾼 뒤 옛 경로/새 경로의 곡들을 미디어 DB에 다시 스캔시켜서, 목록이 새 폴더를 바로 인식하게 한다.
  */
 object FolderRename {
+
+    /**
+     * 한 구간 폴더명의 최대 UTF-8 바이트.
+     * Linux/Android 일반 NAME_MAX=255 보다 조금 짧게 잡아 안전하게 둔다.
+     */
+    private const val MAX_NAME_BYTES = 240
 
     /** 폴더 이름에 쓸 수 없는/문제되는 글자를 전각으로 바꾸고 공백을 정리한다 */
     fun sanitize(raw: String): String {
@@ -55,11 +69,64 @@ object FolderRename {
         return sb.toString().replace(Regex("\\s+"), " ").trim().trimEnd('.', ' ')
     }
 
-    /** 앨범 제목 + 공백 + RJ번호. 제목에 이미 RJ번호가 들어 있으면 붙이지 않는다. 제목이 비면 "" */
-    fun buildName(title: String, rj: String): String {
+    private fun utf8Bytes(s: String): Int = s.toByteArray(Charsets.UTF_8).size
+
+    /** maxBytes 이하가 되도록 끝에서부터 자른다 (문자 중간 바이트 깨짐 방지) */
+    private fun truncateUtf8(s: String, maxBytes: Int): String {
+        if (maxBytes <= 0) return ""
+        if (utf8Bytes(s) <= maxBytes) return s
+        var end = s.length
+        while (end > 0 && utf8Bytes(s.substring(0, end)) > maxBytes) end--
+        return s.substring(0, end).trimEnd(' ', '.', '　')
+    }
+
+    /**
+     * 앨범 제목 + 공백 + RJ번호.
+     * 파일시스템 길이 한도를 넘으면 **제목 끝만** 자르고, 끝의 RJ는 반드시 남긴다.
+     */
+    fun buildNameFitted(title: String, rj: String): BuiltFolderName {
         val t = sanitize(title)
-        if (t.isEmpty()) return ""
-        return if (t.contains(rj, ignoreCase = true)) t else "$t $rj"
+        val code = rj.trim()
+        if (t.isEmpty()) return BuiltFolderName("", false)
+
+        val alreadyHas = code.isNotEmpty() && t.contains(code, ignoreCase = true)
+        val full = if (alreadyHas || code.isEmpty()) t else "$t $code"
+        if (utf8Bytes(full) <= MAX_NAME_BYTES) return BuiltFolderName(full, false)
+
+        // RJ를 끝에 고정하고 제목만 줄인다
+        if (code.isEmpty()) {
+            val cut = truncateUtf8(t, MAX_NAME_BYTES)
+            return BuiltFolderName(cut, cut != t)
+        }
+        val suffix = " $code"
+        val suffixBytes = utf8Bytes(suffix)
+        if (suffixBytes >= MAX_NAME_BYTES) {
+            // RJ만으로도 한도를 넘는 극단 케이스 — RJ만 최대한 유지
+            return BuiltFolderName(truncateUtf8(code, MAX_NAME_BYTES), true)
+        }
+        val maxTitle = MAX_NAME_BYTES - suffixBytes
+        val titleCut = truncateUtf8(t, maxTitle)
+        if (titleCut.isEmpty()) {
+            return BuiltFolderName(code, true)
+        }
+        // 자른 제목에 이미 RJ가 남아 있으면 중복 붙이지 않음
+        val name = if (titleCut.contains(code, ignoreCase = true)) titleCut else "$titleCut $code"
+        return BuiltFolderName(name, true)
+    }
+
+    /** 앨범 제목 + 공백 + RJ번호. 제목에 이미 RJ번호가 들어 있으면 붙이지 않는다. 제목이 비면 "" */
+    fun buildName(title: String, rj: String): String = buildNameFitted(title, rj).name
+
+    /** 끝쪽에 붙은 RJ/코드와 그 앞 구분 공백·기호를 떼어 제목만 남긴다 */
+    private fun stripTrailingCode(name: String, code: String): String {
+        val s = sanitize(name)
+        val idx = s.lastIndexOf(code, ignoreCase = true)
+        if (idx < 0) return s
+        // 코드 뒤에 의미 있는 글자가 더 있으면(중간 출현) 그대로 둔다
+        if (idx + code.length < s.length && s.substring(idx + code.length).any { !it.isWhitespace() }) {
+            return s
+        }
+        return s.substring(0, idx).trimEnd(' ', '-', '_', '·')
     }
 
     fun rename(context: Context, album: Album, newName: String): FolderRenameResult {
@@ -70,7 +137,19 @@ object FolderRename {
         if (!oldDir.isDirectory) return FolderRenameResult(null, "폴더를 찾을 수 없어요")
         val parent = oldDir.parentFile ?: return FolderRenameResult(null, "상위 폴더를 찾을 수 없어요")
 
-        val name = sanitize(newName)
+        // 길이 초과 시 끝 RJ는 남기고 제목만 자름
+        val extractedRj = RjSearch.extract(newName).orEmpty()
+        val fitted = if (extractedRj.isNotEmpty()) {
+            buildNameFitted(stripTrailingCode(newName, extractedRj), extractedRj)
+        } else {
+            val s = sanitize(newName)
+            val cut = truncateUtf8(s, MAX_NAME_BYTES)
+            BuiltFolderName(cut, cut != s)
+        }
+        val name = fitted.name
+        val truncatedNote =
+            if (fitted.truncated) "폴더명이 길어 자른 형태로 저장합니다." else null
+
         if (name.isEmpty()) return FolderRenameResult(null, "폴더명이 비어 있어요")
         if (name == oldDir.name) return FolderRenameResult(null, "이미 같은 이름이에요")
         val newDir = File(parent, name)
@@ -108,6 +187,6 @@ object FolderRename {
         }
 
         val parentRel = rel.substringBeforeLast('/')
-        return FolderRenameResult("$parentRel/$name/", null)
+        return FolderRenameResult("$parentRel/$name/", null, truncatedNote)
     }
 }

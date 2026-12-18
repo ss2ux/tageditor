@@ -11,10 +11,10 @@ import java.util.concurrent.TimeUnit
  * 앨범 폴더 안의 하위 폴더에 흩어진 음원(+짝 자막)을 가장 바깥 앨범 폴더로 모은다.
  *
  * 규칙:
- *  - 음원이 있는 하위 폴더만 대상
- *  - 자막은 **같은 폴더**에 이름 줄기가 맞는 음원이 있을 때만 앨범 폴더로 **복사** (원본 유지)
- *  - 음원은 이동. 자막 원본이 남으면 하위 폴더는 비우지 않음
- *  - 음원 없이 자막만 있는 폴더(예: disc3/dd.vtt 만)는 건드리지 않음
+ *  - 음원: 하위 폴더 → 앨범 폴더로 **이동**
+ *  - 음원과 **같은 폴더**에 이름 줄기가 맞는 자막: **이동** (음원과 함께)
+ *  - **자막만** 있는 하위 폴더: 앨범에 **같은 이름 파일이 아직 없을 때만** 복사
+ *    (이미 음원 폴더에서 옮긴 자막과 겹치면 건너뜀 · 덮어쓰기/_1 중복 없음)
  */
 object AudioOrganize {
 
@@ -25,7 +25,10 @@ object AudioOrganize {
 
     class Result(
         val movedAudio: Int,
+        /** 음원과 함께 이동한 자막 */
         val movedSub: Int,
+        /** 자막 전용 폴더에서 복사한 자막 */
+        val copiedSub: Int = 0,
         val failed: List<String>,
         val error: String? = null
     ) {
@@ -53,11 +56,11 @@ object AudioOrganize {
         val base = Environment.getExternalStorageDirectory()
         val relAlbum = album.path.trimEnd('/')
         if (relAlbum.isEmpty() || '/' !in relAlbum) {
-            return Result(0, 0, emptyList(), "Download/Music 바로 아래 낱개 곡은 정리할 폴더가 없어요")
+            return Result(0, 0, 0, emptyList(), "Download/Music 바로 아래 낱개 곡은 정리할 폴더가 없어요")
         }
         val albumDir = File(base, relAlbum)
         if (!albumDir.isDirectory) {
-            return Result(0, 0, emptyList(), "앨범 폴더를 찾을 수 없어요")
+            return Result(0, 0, 0, emptyList(), "앨범 폴더를 찾을 수 없어요")
         }
 
         // true = 이동(음원), false = 복사만(자막 · 원본 유지)
@@ -121,16 +124,27 @@ object AudioOrganize {
                 val subs = files.filter {
                     it.name.substringAfterLast('.', "").lowercase() in SUB_EXT
                 }
-                for (audio in audios) {
-                    val dest = uniqueDest(albumDir, audio.name)
-                    schedule(audio, dest, move = true)
-                    val keys = stemKeys(audio.name)
+                if (audios.isNotEmpty()) {
+                    // 음원 있는 폴더: 음원 이동 + 이름 줄기 맞는 자막도 이동
+                    val audioKeyUnion = linkedSetOf<String>()
+                    for (audio in audios) {
+                        schedule(audio, uniqueDest(albumDir, audio.name), move = true)
+                        audioKeyUnion.addAll(stemKeys(audio.name))
+                    }
                     for (sub in subs) {
-                        val subKeys = stemKeys(sub.name)
-                        // 같은 폴더에서 이름 줄기가 맞는 자막만 · 복사(원본 유지)
-                        if (keys.intersect(subKeys).isNotEmpty()) {
-                            schedule(sub, uniqueDest(albumDir, sub.name), move = false)
+                        if (audioKeyUnion.intersect(stemKeys(sub.name)).isNotEmpty()) {
+                            schedule(sub, uniqueDest(albumDir, sub.name), move = true)
                         }
+                    }
+                } else if (subs.isNotEmpty()) {
+                    // 자막만 있는 폴더: 앨범에 같은 이름이 없을 때만 복사
+                    // (음원 폴더에서 이미 옮긴 자막과 겹치면 스킵 — 덮어쓰기·_1 중복 없음)
+                    for (sub in subs) {
+                        val lower = sub.name.lowercase()
+                        if (lower in reservedDest) continue
+                        val dest = File(albumDir, sub.name)
+                        if (dest.exists()) continue
+                        schedule(sub, dest, move = false)
                     }
                 }
             }
@@ -140,18 +154,20 @@ object AudioOrganize {
         walk(albumDir)
 
         if (jobs.isEmpty()) {
-            return Result(0, 0, emptyList(), null)
+            return Result(0, 0, 0, emptyList(), null)
         }
 
         var movedAudio = 0
-        var movedSub = 0 // 자막은 복사 건수
+        var movedSub = 0
+        var copiedSub = 0
         val scanPaths = ArrayList<String>()
 
         for ((src, dest, move) in jobs) {
             try {
                 if (src.absolutePath == dest.absolutePath) continue
+                val ext = src.name.substringAfterLast('.', "").lowercase()
                 if (move) {
-                    // 음원: 이동 (rename 실패 시 복사 후 원본 삭제)
+                    // 이동 (rename 실패 시 복사 후 원본 삭제)
                     val ok = src.renameTo(dest)
                     if (!ok) {
                         src.copyTo(dest, overwrite = false)
@@ -161,13 +177,13 @@ object AudioOrganize {
                             continue
                         }
                     }
-                    movedAudio++
+                    if (ext in AUDIO_EXT) movedAudio++ else movedSub++
                     scanPaths.add(src.absolutePath)
                     scanPaths.add(dest.absolutePath)
                 } else {
-                    // 자막: 복사만 (원본·자막 폴더 유지)
+                    // 자막 전용 폴더: 복사만 (원본·폴더 유지)
                     src.copyTo(dest, overwrite = false)
-                    movedSub++
+                    copiedSub++
                     scanPaths.add(dest.absolutePath)
                 }
             } catch (e: Exception) {
@@ -175,8 +191,8 @@ object AudioOrganize {
             }
         }
 
-        // 빈 하위 폴더 정리 (깊은 것부터). 자막을 복사만 하므로
-        // 자막이 남아 있는 폴더는 비지 않아 삭제되지 않는다.
+        // 빈 하위 폴더 정리 (깊은 것부터).
+        // 자막만 복사한 폴더는 원본이 남아 삭제되지 않는다.
         fun deleteEmpty(dir: File) {
             if (dir == albumDir) return
             val children = dir.listFiles() ?: return
@@ -203,6 +219,6 @@ object AudioOrganize {
             }
         }
 
-        return Result(movedAudio, movedSub, failed)
+        return Result(movedAudio, movedSub, copiedSub, failed)
     }
 }

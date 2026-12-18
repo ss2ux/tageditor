@@ -112,10 +112,17 @@ fun AlbumDetailScreen(album: Album, onBack: () -> Unit) {
                 // 폴더명 바꾸기를 골랐고 태그가 하나라도 저장됐으면, 폴더 이름을 바꾸고 스캔까지 끝낸다
                 var renamedKey: String? = null
                 var renameError: String? = null
+                var renameNote: String? = null
+                var renamedTo: String? = null
                 if (r.ok > 0 && renameTo != null) {
                     val fr = withContext(Dispatchers.IO) { FolderRename.rename(ctx, album, renameTo) }
                     renamedKey = fr.newKey
                     renameError = fr.error
+                    renameNote = fr.note
+                    if (fr.newKey != null) {
+                        // 길이 제한으로 잘렸을 수 있으므로 실제 적용된 이름 표시
+                        renamedTo = fr.newKey.trimEnd('/').substringAfterLast('/')
+                    }
                 }
                 // 옛 값/옛 이미지를 버리고 새로 읽는다
                 AlbumTagLoader.invalidate()
@@ -126,7 +133,10 @@ fun AlbumDetailScreen(album: Album, onBack: () -> Unit) {
                 val msg = if (r.failed.isEmpty()) "${r.ok}곡 저장 완료"
                 else "${r.ok}곡 저장, ${r.failed.size}곡 실패\n" + r.failed.take(3).joinToString("\n")
                 val fullMsg = when {
-                    renamedKey != null -> msg + "\n폴더명 변경: " + renameTo
+                    renamedKey != null -> {
+                        val base = msg + "\n폴더명 변경: " + (renamedTo ?: renameTo)
+                        if (renameNote != null) base + "\n" + renameNote else base
+                    }
                     renameError != null -> msg + "\n폴더명 변경 실패: " + renameError
                     else -> msg
                 }
@@ -567,10 +577,10 @@ fun AlbumDetailScreen(album: Album, onBack: () -> Unit) {
             title = { Text("음원 정리") },
             text = {
                 Text(
-                    "하위 폴더에 흩어진 음원을 이 앨범의 바깥 폴더로 모아요.\n\n" +
-                        "· 음원이 있는 폴더만 대상이에요\n" +
-                        "· 같은 폴더에 이름 줄기가 맞는 자막(.vtt .srt .lrc .txt)은 앨범 폴더로 복사해요 (원본·자막 폴더는 유지)\n" +
-                        "· 음원 없이 자막만 있는 폴더는 그대로 둡니다\n\n" +
+                    "하위 폴더에 흩어진 음원·자막을 이 앨범의 바깥 폴더로 모아요.\n\n" +
+                        "· 음원은 이동해요\n" +
+                        "· 음원과 같은 폴더의 짝 자막(.vtt .srt .lrc .txt)도 함께 이동해요\n" +
+                        "· 자막만 있는 폴더는, 앨범에 같은 이름 파일이 없을 때만 복사해요 (원본 유지)\n\n" +
                         "뮤직 플레이어에서 앨범이 쪼개져 보일 때 쓰면 좋아요."
                 )
             },
@@ -592,12 +602,13 @@ fun AlbumDetailScreen(album: Album, onBack: () -> Unit) {
                             showOrganize = false
                             if (r.error != null) {
                                 Toast.makeText(ctx, r.error, Toast.LENGTH_LONG).show()
-                            } else if (r.movedAudio == 0 && r.movedSub == 0 && r.failed.isEmpty()) {
+                            } else if (r.movedAudio == 0 && r.movedSub == 0 && r.copiedSub == 0 && r.failed.isEmpty()) {
                                 Toast.makeText(ctx, "이미 한 폴더에 모여 있어요", Toast.LENGTH_SHORT).show()
                             } else {
                                 val msg = buildString {
                                     append("음원 ${r.movedAudio}개 옮김")
-                                    if (r.movedSub > 0) append(" · 자막 ${r.movedSub}개 복사")
+                                    if (r.movedSub > 0) append(" · 자막 ${r.movedSub}개 이동")
+                                    if (r.copiedSub > 0) append(" · 자막 ${r.copiedSub}개 복사")
                                     if (r.failed.isNotEmpty()) append(" (실패 ${r.failed.size}개)")
                                 }
                                 Toast.makeText(ctx, msg, Toast.LENGTH_LONG).show()
