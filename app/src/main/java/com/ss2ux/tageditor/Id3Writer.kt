@@ -458,9 +458,16 @@ object Id3Writer {
 // 저장 실행: 권한 확인, 앨범의 여러 곡에 적용, 미디어 DB 갱신
 // ----------------------------------------------------------------------
 
-class SaveResult(val ok: Int, val failed: List<String>)
+class SaveResult(
+    val ok: Int,
+    val failed: List<String>,
+    /** 저장과 함께 한 음원 정리·미번 장르 등 부가 안내 */
+    val note: String? = null
+)
 
 object TagSaver {
+
+    private const val MIBEON = "미번"
 
     /** Download 폴더의 파일을 직접 고치려면 "모든 파일 액세스" 권한이 필요하다 (안드로이드 11+) */
     fun hasAllFilesAccess(): Boolean =
@@ -481,7 +488,35 @@ object TagSaver {
         }
     }
 
-    /** 시간이 걸리므로 반드시 백그라운드에서 호출. onProgress(끝난 곡 수, 전체 곡 수) */
+    /** 정리 후 경로가 바뀔 수 있어 relPath → 앨범 루트 파일명 순으로 찾는다 */
+    private fun resolveTrackFile(base: File, album: Album, t: Track): File {
+        val rel = if (t.relPath.isNotEmpty()) t.relPath else album.path + t.displayName
+        val f = File(base, rel)
+        if (f.isFile) return f
+        val flat = File(File(base, album.path.trimEnd('/')), t.displayName)
+        if (flat.isFile) return flat
+        return f
+    }
+
+    /** 장르에 '미번'이 없으면 중점 구분자로 붙인다 */
+    private fun appendMibeon(genre: String): String {
+        val parts = genre
+            .split(" · ", "·")
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+        if (parts.any { it.equals(MIBEON, ignoreCase = true) || it.equals("미번역", ignoreCase = true) }) {
+            return parts.joinToString(" · ")
+        }
+        return (parts + MIBEON).joinToString(" · ")
+    }
+
+    /**
+     * 시간이 걸리므로 반드시 백그라운드에서 호출. onProgress(끝난 곡 수, 전체 곡 수)
+     *
+     * 저장 시:
+     *  1) 하위 폴더 음원·짝 자막을 앨범 루트로 자동 정리
+     *  2) 짝 자막이 없는 곡은 장르에 '미번'을 강제 추가한 뒤 저장
+     */
     fun save(context: Context, album: Album, req: EditRequest, onProgress: (Int, Int) -> Unit): SaveResult {
         val base = Environment.getExternalStorageDirectory()
         val byId = album.tracks.associateBy { it.id }
@@ -489,15 +524,47 @@ object TagSaver {
         val done = ArrayList<String>()
         val failed = ArrayList<String>()
 
+        // 1) 음원 정리 (필요할 때만 — 이미 한 폴더면 거의 즉시 끝남)
+        var orgNote: String? = null
+        try {
+            if (AudioOrganize.needsOrganize(album)) {
+                val r = AudioOrganize.flatten(context, album)
+                if (r.error != null) {
+                    orgNote = "음원 정리: ${r.error}"
+                } else if (r.movedAudio > 0 || r.movedSub > 0 || r.copiedSub > 0) {
+                    orgNote = buildString {
+                        append("음원 정리 ${r.movedAudio}개")
+                        if (r.movedSub > 0) append(" · 자막 이동 ${r.movedSub}")
+                        if (r.copiedSub > 0) append(" · 자막 복사 ${r.copiedSub}")
+                        if (r.failed.isNotEmpty()) append(" · 실패 ${r.failed.size}")
+                    }
+                }
+            }
+        } catch (e: Throwable) {
+            orgNote = "음원 정리 실패: ${e.message ?: e.javaClass.simpleName}"
+        }
+
+        var mibeonCount = 0
+
         targets.forEachIndexed { i, t ->
-            // 하위 폴더 묶기 시 트랙이 disc1/ 등 하위에 있을 수 있으므로 relPath 우선
-            val rel = if (t.relPath.isNotEmpty()) t.relPath else album.path + t.displayName
-            val f = File(base, rel)
+            val f = resolveTrackFile(base, album, t)
             try {
                 if (!f.name.endsWith(".mp3", ignoreCase = true)) {
                     throw IOException("mp3 파일만 수정할 수 있어요")
                 }
-                Id3Writer.write(f, req)
+                val hasSub = AudioOrganize.hasPairedSubtitle(f)
+                val writeReq = if (!hasSub) {
+                    // 짝 자막 없음 → 장르에 미번 강제 추가
+                    val baseGenre = when {
+                        req.genre != null -> req.genre
+                        else -> Id3Reader.read(f).genre
+                    }
+                    mibeonCount++
+                    req.copy(genre = appendMibeon(baseGenre))
+                } else {
+                    req
+                }
+                Id3Writer.write(f, writeReq)
                 done.add(f.absolutePath)
             } catch (e: Throwable) {
                 failed.add("${t.displayName} (${e.message ?: e.javaClass.simpleName})")
@@ -515,6 +582,15 @@ object TagSaver {
                 // 갱신이 늦어도 저장 자체는 끝난 상태
             }
         }
-        return SaveResult(done.size, failed)
+
+        val note = buildString {
+            if (orgNote != null) append(orgNote)
+            if (mibeonCount > 0) {
+                if (isNotEmpty()) append("\n")
+                append("자막 없음 ${mibeonCount}곡 · 장르에 '$MIBEON' 추가")
+            }
+        }.ifBlank { null }
+
+        return SaveResult(done.size, failed, note)
     }
 }

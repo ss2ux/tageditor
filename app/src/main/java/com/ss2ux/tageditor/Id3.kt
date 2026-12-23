@@ -116,6 +116,18 @@ object Id3Reader {
         }
     }
 
+    /** 직접 경로로 태그를 읽는다 (저장 직전 장르 병합 등). */
+    fun read(file: java.io.File): Id3Tag {
+        return try {
+            if (!file.isFile) return Id3Tag(format = "읽기 실패")
+            FileInputStream(file).use { fis ->
+                readFrom(fis, file.length())
+            }
+        } catch (e: Exception) {
+            Id3Tag(format = "읽기 실패")
+        }
+    }
+
     // ------------------------------------------------------------------
     // 읽기 본체
     // ------------------------------------------------------------------

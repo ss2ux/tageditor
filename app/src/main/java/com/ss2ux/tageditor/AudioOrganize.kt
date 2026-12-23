@@ -53,6 +53,15 @@ object AudioOrganize {
     fun isPairedWithAny(audioNames: Collection<String>, subFileName: String): Boolean =
         audioNames.any { isPairedSub(it, subFileName) }
 
+    /** 같은 폴더에 이 음원과 짝인 자막(srt/vtt/lrc)이 있는지 */
+    fun hasPairedSubtitle(audioFile: File): Boolean {
+        if (!audioFile.isFile) return false
+        val parent = audioFile.parentFile ?: return false
+        val name = audioFile.name
+        val siblings = parent.listFiles() ?: return false
+        return siblings.any { it.isFile && isPairedSub(name, it.name) }
+    }
+
     class Result(
         val movedAudio: Int,
         /** 음원과 함께 이동한 자막 */

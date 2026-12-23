@@ -132,13 +132,14 @@ fun AlbumDetailScreen(album: Album, onBack: () -> Unit) {
                 if (r.ok > 0) editing = false
                 val msg = if (r.failed.isEmpty()) "${r.ok}곡 저장 완료"
                 else "${r.ok}곡 저장, ${r.failed.size}곡 실패\n" + r.failed.take(3).joinToString("\n")
+                val withSaveNote = if (!r.note.isNullOrBlank()) msg + "\n" + r.note else msg
                 val fullMsg = when {
                     renamedKey != null -> {
-                        val base = msg + "\n폴더명 변경: " + (renamedTo ?: renameTo)
+                        val base = withSaveNote + "\n폴더명 변경: " + (renamedTo ?: renameTo)
                         if (renameNote != null) base + "\n" + renameNote else base
                     }
-                    renameError != null -> msg + "\n폴더명 변경 실패: " + renameError
-                    else -> msg
+                    renameError != null -> withSaveNote + "\n폴더명 변경 실패: " + renameError
+                    else -> withSaveNote
                 }
                 Toast.makeText(ctx, fullMsg, Toast.LENGTH_LONG).show()
                 if (r.ok > 0) {
