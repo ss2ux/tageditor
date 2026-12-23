@@ -592,10 +592,13 @@ fun EditScreen(
 
     Box(modifier = Modifier.fillMaxSize()) {
     Surface(modifier = Modifier.fillMaxSize()) {
-        Column(modifier = Modifier.fillMaxSize().imePadding()) {
-            // 상단 바
+        // 상단 바(닫기/제목/치환/저장)는 스크롤·IME와 무관하게 항상 화면 맨 위에 고정
+        Column(modifier = Modifier.fillMaxSize()) {
             Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surface)
+                    .padding(horizontal = 4.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(onClick = { if (anyChange) confirmDiscard = true else onClose() }) {
@@ -641,9 +644,11 @@ fun EditScreen(
                 ) { Text("저장", fontSize = 16.sp) }
             }
 
+            // 키보드가 올라와도 상단 바는 그대로 두고, 입력 영역만 IME 패딩·스크롤
             Column(
                 modifier = Modifier
                     .weight(1f)
+                    .imePadding()
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 24.dp)
             ) {
