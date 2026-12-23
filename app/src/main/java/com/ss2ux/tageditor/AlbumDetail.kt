@@ -400,7 +400,11 @@ fun AlbumDetailScreen(album: Album, onBack: () -> Unit) {
             currentArt = art,
             onClose = { editing = false },
             onSave = { req ->
-                startSave(req.trackIds.size, req.renameFolder) { p -> TagSaver.save(ctx, album, req, p) }
+                // 앨범 수정(editTarget == null)일 때만 음원 정리·미번 장르 자동 처리
+                val albumWide = editTarget == null
+                startSave(req.trackIds.size, req.renameFolder) { p ->
+                    TagSaver.save(ctx, album, req, p, albumWide = albumWide)
+                }
             }
         )
     }

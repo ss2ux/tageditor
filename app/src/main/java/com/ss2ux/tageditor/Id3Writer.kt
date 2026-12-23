@@ -513,35 +513,44 @@ object TagSaver {
     /**
      * 시간이 걸리므로 반드시 백그라운드에서 호출. onProgress(끝난 곡 수, 전체 곡 수)
      *
-     * 저장 시:
+     * [albumWide] = true (앨범 수정 저장) 일 때만:
      *  1) 하위 폴더 음원·짝 자막을 앨범 루트로 자동 정리
      *  2) 짝 자막이 없는 곡은 장르에 '미번'을 강제 추가한 뒤 저장
+     * 트랙 수정 저장에서는 요청한 태그만 그대로 쓴다.
      */
-    fun save(context: Context, album: Album, req: EditRequest, onProgress: (Int, Int) -> Unit): SaveResult {
+    fun save(
+        context: Context,
+        album: Album,
+        req: EditRequest,
+        onProgress: (Int, Int) -> Unit,
+        albumWide: Boolean = false
+    ): SaveResult {
         val base = Environment.getExternalStorageDirectory()
         val byId = album.tracks.associateBy { it.id }
         val targets = req.trackIds.mapNotNull { byId[it] }
         val done = ArrayList<String>()
         val failed = ArrayList<String>()
 
-        // 1) 음원 정리 (필요할 때만 — 이미 한 폴더면 거의 즉시 끝남)
+        // 앨범 수정 저장일 때만 음원 정리
         var orgNote: String? = null
-        try {
-            if (AudioOrganize.needsOrganize(album)) {
-                val r = AudioOrganize.flatten(context, album)
-                if (r.error != null) {
-                    orgNote = "음원 정리: ${r.error}"
-                } else if (r.movedAudio > 0 || r.movedSub > 0 || r.copiedSub > 0) {
-                    orgNote = buildString {
-                        append("음원 정리 ${r.movedAudio}개")
-                        if (r.movedSub > 0) append(" · 자막 이동 ${r.movedSub}")
-                        if (r.copiedSub > 0) append(" · 자막 복사 ${r.copiedSub}")
-                        if (r.failed.isNotEmpty()) append(" · 실패 ${r.failed.size}")
+        if (albumWide) {
+            try {
+                if (AudioOrganize.needsOrganize(album)) {
+                    val r = AudioOrganize.flatten(context, album)
+                    if (r.error != null) {
+                        orgNote = "음원 정리: ${r.error}"
+                    } else if (r.movedAudio > 0 || r.movedSub > 0 || r.copiedSub > 0) {
+                        orgNote = buildString {
+                            append("음원 정리 ${r.movedAudio}개")
+                            if (r.movedSub > 0) append(" · 자막 이동 ${r.movedSub}")
+                            if (r.copiedSub > 0) append(" · 자막 복사 ${r.copiedSub}")
+                            if (r.failed.isNotEmpty()) append(" · 실패 ${r.failed.size}")
+                        }
                     }
                 }
+            } catch (e: Throwable) {
+                orgNote = "음원 정리 실패: ${e.message ?: e.javaClass.simpleName}"
             }
-        } catch (e: Throwable) {
-            orgNote = "음원 정리 실패: ${e.message ?: e.javaClass.simpleName}"
         }
 
         var mibeonCount = 0
@@ -552,9 +561,8 @@ object TagSaver {
                 if (!f.name.endsWith(".mp3", ignoreCase = true)) {
                     throw IOException("mp3 파일만 수정할 수 있어요")
                 }
-                val hasSub = AudioOrganize.hasPairedSubtitle(f)
-                val writeReq = if (!hasSub) {
-                    // 짝 자막 없음 → 장르에 미번 강제 추가
+                val writeReq = if (albumWide && !AudioOrganize.hasPairedSubtitle(f)) {
+                    // 앨범 수정 + 짝 자막 없음 → 장르에 미번 강제 추가
                     val baseGenre = when {
                         req.genre != null -> req.genre
                         else -> Id3Reader.read(f).genre
@@ -583,7 +591,7 @@ object TagSaver {
             }
         }
 
-        val note = buildString {
+        val note = if (!albumWide) null else buildString {
             if (orgNote != null) append(orgNote)
             if (mibeonCount > 0) {
                 if (isNotEmpty()) append("\n")
